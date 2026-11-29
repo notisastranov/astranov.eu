@@ -4,13 +4,13 @@
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no"/>
 <title>Astranov SpaceNet</title>
-<meta name="astranov-build" content="4482"/>
+<meta name="astranov-build" content="4485"/>
 <meta name="theme-color" content="#02040a"/>
 <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate"/>
 <link rel="manifest" href="/manifest.webmanifest"/>
-<link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png"/>
 <link rel="apple-touch-icon" href="/apple-touch-icon.png"/>
-<link rel="stylesheet" href="/js/vendor/leaflet.css?v=4482"/>
+<link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png"/>
+<link rel="stylesheet" href="/js/vendor/leaflet.css?v=4485"/>
 <style>
 :root{
   --bg:#02040a; --fg:#e8fbff; --muted:#8ec8d8; --accent:#4df0ff;
@@ -20,18 +20,19 @@
   --safe-r:max(10px, env(safe-area-inset-right));
   --drawer-h:64px;
   --sheet-h:0px;
-  --top-row:36px;
+  --top-row:54px;
   --search-h:34px;
   --ctrl:36px;
   --gap:8px;
   --radar:52px;
   --radar-gap:16px;
+  --map-brightness:100%;
 }
 html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font-family:system-ui,sans-serif;overflow:hidden}
 #city{position:fixed;inset:0;background:var(--bg);z-index:0}
 #city{display:none;z-index:2}
 #city.on{display:block}
-#g{position:fixed;inset:0;width:100%;height:100%;background:#02040a;z-index:1;touch-action:none}
+#g{position:fixed;inset:0;width:100%;height:100%;background:#02040a;z-index:1;touch-action:none;filter:brightness(var(--map-brightness))}
 button,input{font-family:inherit}
 button{cursor:pointer}
 
@@ -54,7 +55,7 @@ button{cursor:pointer}
   font:800 12px/1 system-ui;letter-spacing:.12em;padding:8px 6px;white-space:nowrap;
   text-shadow:none;
 }
-#sn-pending-orders{position:fixed;z-index:51;top:calc(var(--safe-t) + var(--top-row) + var(--gap));left:50%;transform:translateX(-50%);background:#071525;color:#4df0ff;border:1px solid #4df0ff;border-radius:10px;padding:4px 9px;font-weight:700}
+#sn-pending-orders{position:fixed;z-index:51;top:calc(var(--safe-t) + var(--top-row) + var(--gap));left:calc(var(--safe-l) + var(--ctrl) + var(--gap));background:#071525;color:#4df0ff;border:1px solid #4df0ff;border-radius:10px;padding:4px 6px;font:700 12px system-ui}
 #sn-money{
   min-width:var(--ctrl);height:var(--ctrl);border-radius:10px;border:1px solid rgba(77,240,255,.7);
   background:rgba(4,16,28,.94);color:#4df0ff;display:inline-flex;flex-direction:row;
@@ -78,8 +79,7 @@ button{cursor:pointer}
   box-shadow:0 0 12px rgba(77,240,255,.55);animation:sn-pulse 1.4s ease-in-out infinite;
 }
 #sn-power.off{border-color:#ff3b3b;background:#c41414;color:#fff;box-shadow:0 0 8px rgba(255,60,60,.35);animation:none}
-#sn-power-count{position:fixed;inset:0;display:grid;place-items:center;z-index:80;color:white;text-shadow:0 2px 6px #001324,0 0 24px #1364a0;font:800 clamp(96px,40vmin,440px)/1 system-ui;pointer-events:none}
-#sn-power-count:empty,#sn-order-guidance[hidden]{display:none}
+#sn-order-guidance[hidden]{display:none}
 #sn-order-guidance{position:fixed;z-index:49;top:calc(var(--safe-t) + var(--top-row) + 48px);left:50%;transform:translateX(-50%);width:min(78vw,440px);box-sizing:border-box;max-height:22dvh;overflow:auto;background:#092847;color:#fff;border:1px solid #76caff;border-radius:12px;padding:10px 32px 10px 12px;box-shadow:0 2px 12px #0009;font:650 clamp(15px,2vw,20px)/1.35 system-ui}
 #sn-order-guidance button{position:absolute;right:3px;top:3px;background:#103555;color:white;border:0;font-size:18px}
 @keyframes sn-power-glow{50%{box-shadow:0 0 18px 4px #289cff}}
@@ -108,6 +108,9 @@ button{cursor:pointer}
   background:rgba(4,14,28,.94);border:1px solid rgba(77,240,255,.36);border-radius:10px;padding:4px 12px;
 }
 #sn-offer-pay{font:800 clamp(22px,6vw,46px)/1.1 system-ui;font-variant-numeric:tabular-nums}
+body:has(#sn-offer-pay:not([hidden])) #sn-pending-orders{left:var(--safe-l);top:calc(var(--safe-t) + var(--top-row) + var(--ctrl) + 2 * var(--gap))}
+@media(prefers-reduced-motion:no-preference){#sn-offer-pay:not([hidden]){animation:delivery-price 1s ease-in-out infinite alternate}}
+@keyframes delivery-price{to{color:#eaffff;box-shadow:0 0 17px #4df0ffce;text-shadow:0 0 9px #4df0ff}}
 #sn-level{font:700 12px system-ui}
 #sn-offer-time{font-variant-numeric:tabular-nums;color:#7ee9ff}
 .offer-actions{display:flex;gap:10px;margin:12px 0 0;align-items:stretch}
@@ -158,6 +161,8 @@ button{cursor:pointer}
 #drawer-tools header{display:flex;justify-content:space-between}
 #region-map{position:fixed;inset:0;z-index:2;background:#102335}
 #drawer-tools #sn-resource-dialog{width:100%}
+#drawer:has(#sn-resource-dialog:not([hidden])) #sheet{display:none}
+#drawer:has(#sn-resource-dialog:not([hidden])) #drawer-tools{flex:1 1 auto;max-height:none}
 #sn-radar::after{content:"";position:absolute;top:50%;left:50%;width:5px;height:5px;border-radius:50%;background:white;transform:translate(-50%,-50%)}
 #sn-money{grid-column:5}
 #sn-radar-sweep{
@@ -246,8 +251,7 @@ body.drawer-covers-map-controls #gps,body.drawer-covers-map-controls #sn-me{visi
   font-size:0;line-height:0;cursor:grab;touch-action:none;
   display:flex;align-items:center;justify-content:center;user-select:none;padding:0;
 }
-.leaflet-tile-pane{filter:brightness(var(--map-brightness,100%))}
-.dark-basemap .leaflet-tile-pane{filter:invert(.9) hue-rotate(180deg) saturate(.65) brightness(var(--map-brightness,100%))}
+:is(#region-map,#city) .leaflet-tile-pane{filter:invert(.9) hue-rotate(180deg) saturate(.65) brightness(var(--map-brightness))}
 .notice-count{position:absolute;top:-10px;right:-8px;border-radius:99px;padding:1px 5px;background:#071b32;color:#abfaff;box-shadow:0 0 8px #4df0ff;font:700 12px system-ui;animation:notice-hop 1s ease-in-out infinite alternate}
 .actor-pin:has(.notice-count){filter:drop-shadow(0 0 4px #4df0ff)}
 @keyframes notice-hop{to{translate:0 -4px}}
@@ -380,10 +384,34 @@ textarea.field,#sn-support-matter{min-height:88px}
 .test-times{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .test-times input{min-width:0}
 #sn-resources{
-  justify-self:stretch;min-width:0;width:100%;box-sizing:border-box;height:var(--ctrl);background:#04101c;
-  border:1px solid rgba(77,240,255,.55);border-radius:7px;padding:3px;
+  justify-self:stretch;min-width:0;width:100%;box-sizing:border-box;height:50px;background:#04101c;
+  border:1px solid rgba(77,240,255,.55);border-radius:7px;padding:1px 2px;display:grid;
+  grid-template-columns:max-content minmax(0,1fr);align-items:stretch;gap:3px;
 }
+#sn-resource-legend{display:grid;grid-template-rows:repeat(4,1fr);align-items:center;font:800 11px/1 system-ui;letter-spacing:.02em;text-align:left;color:#d8f9ff}
+#sn-resource-legend span:nth-child(1){color:#70e5ff}
+#sn-resource-legend span:nth-child(2){color:#57aaff}
+#sn-resource-legend span:nth-child(3){color:#a1aaff}
+#sn-resource-legend span:nth-child(4){color:#a5eaff}
 #sn-resources canvas{display:block;width:100%;height:100%}
+.picking-workspace-point,.picking-workspace-point .leaflet-interactive{cursor:crosshair}
+.map-chat-controls[hidden]{display:none}
+.map-chat-controls button,.map-order-peers button{margin:3px 5px 3px 0}
+.sn-map-order-pin{box-sizing:border-box;display:grid!important;place-items:center;border-radius:50%;border:1px solid #ffe8a1;background:#3d2608;color:#fff1ba;font:800 12px/1 system-ui;box-shadow:0 0 8px #ffb94e}
+.map-chat-history audio{max-width:100%}
+#sn-map-call{position:fixed;z-index:65;top:calc(var(--safe-t) + var(--top-row) + 42px);right:var(--safe-r);width:min(300px,calc(100vw - 24px));box-sizing:border-box;padding:12px;border:1px solid #52dff2;border-radius:12px;background:#061725;color:#e7fbff;box-shadow:0 0 20px #193f59}
+#sn-map-call video{width:100%;max-height:42vh;background:#02070d}
+#sn-map-call p{margin:4px 0}
+#sn-map-call button{margin:4px}
+#sheet:empty{display:none}
+#sn-drawer-context{flex:none;max-height:42%;overflow:auto;border-top:1px solid #263b52;padding:0 10px;background:#06111e}
+#sn-drawer-context:empty,#drawer:not(.open) #sn-drawer-context,#sn-sheet.on~#sn-drawer-context{display:none}
+#sn-drawer-context h3{margin:6px 0;font-size:14px}
+#sn-drawer-context p{margin:3px 0}
+#sn-drawer-context .map-chat-history{max-height:90px;overflow:auto}
+#sn-drawer-context form{display:flex;align-items:end;gap:6px;margin-bottom:6px}
+#sn-drawer-context form label{display:grid;min-width:0;flex:1}
+#sn-drawer-context textarea{box-sizing:border-box;width:100%;min-height:42px;height:42px;resize:vertical}
 #sn-resources.alert{border-color:#ff5a7a;animation:resource-alert .8s alternate infinite}
 @keyframes resource-alert{to{background:#621633;box-shadow:0 0 10px #ff5a7a}}
 @media(prefers-reduced-motion:reduce){#sn-resources.alert{animation:none;background:#621633}}
@@ -396,6 +424,14 @@ textarea.field,#sn-support-matter{min-height:88px}
 #sn-resource-readings{display:grid;grid-template-columns:1fr auto;gap:9px;font:12px system-ui}
 #sn-resource-readings i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}
 #sn-resource-readings dd{margin:0;text-align:right;color:#9ad7e8}
+#sn-resource-dialog fieldset{min-width:0;margin:12px 0;padding:10px;border:1px solid #2e7184;border-radius:10px}
+#sn-resource-dialog legend{color:#bafaff;font-weight:750}
+.resource-budget{display:grid;grid-template-columns:64px minmax(0,1fr) 36px;gap:6px;align-items:center;min-height:38px;font-size:13px}
+.resource-budget input{min-width:0;width:100%;height:32px;accent-color:#4df0ff;touch-action:none}
+.resource-budget output{text-align:right;font-variant-numeric:tabular-nums}
+.resource-lock[aria-pressed="true"]{color:#131528;background:#8ef1ff}
+.resource-devices{list-style:none;padding:0;margin:6px 0}
+.resource-devices li{padding:6px 0;border-bottom:1px solid #1a4455;font-size:13px}
 
 #sn-sound{
   position:fixed;z-index:51;left:var(--safe-l);top:calc(var(--safe-t) + var(--top-row) + 52px);
@@ -405,13 +441,29 @@ textarea.field,#sn-support-matter{min-height:88px}
 #sn-sound svg{width:20px;height:20px}
 #sn-sound.on{color:#4df0ff;background:#11244a}
 #sn-sound.on .sound-mute{display:none}
-#sn-sound-dialog{
-  box-sizing:border-box;width:min(92vw,360px);padding:14px;border:1px solid #4df0ff;
-  border-radius:14px;background:#040e1c;color:#e8fbff;
-}
-#sn-sound-dialog::backdrop{background:rgba(2,4,10,.55)}
-#sn-sound-dialog label{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:12px 0;font:600 13px system-ui}
-#sn-sound-dialog input{accent-color:#4df0ff}
+#sn-brightness{position:fixed;z-index:51;right:var(--safe-r);width:var(--ctrl);height:var(--ctrl);min-height:0;padding:0;font-size:21px}
+.sn-rail{position:fixed;z-index:53;display:flex;flex-direction:column;align-items:center;gap:4px;padding:4px;width:max(34px,var(--ctrl));box-sizing:border-box;border:1px solid #3a92af;border-radius:10px;background:#071525;color:#e8fbff}
+.sn-rail[hidden],.sn-rail.rail-no-room{display:none}
+.sn-rail output{font:750 10px system-ui}
+.sn-rail input{writing-mode:vertical-lr;direction:rtl;width:20px;flex:1;min-height:28px;accent-color:#58e7ff;touch-action:none}
+#sn-install-entry{position:fixed;z-index:47;top:calc(var(--safe-t) + var(--top-row) + 9px);left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:5px;max-width:62vw}
+#sn-install-entry[hidden]{display:none}
+#sn-install-entry .home-update-button{width:auto;min-height:36px;white-space:nowrap;padding:5px 10px;font-size:12px}
+#sn-latest-offers{position:fixed;z-index:45;left:50%;transform:translateX(-50%);top:calc(var(--safe-t) + var(--top-row) + 55px);max-width:56vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#sn-install-entry[hidden]+#sn-latest-offers{top:calc(var(--safe-t) + var(--top-row) + 9px)}
+.fleet-map-pin{box-sizing:border-box;width:24px;height:24px;border-radius:50%;display:grid!important;place-items:center;background:#081b2d;color:#fff;border:2px solid #51aaff;box-shadow:0 0 9px #388dff;font-size:13px;line-height:1;overflow:hidden}
+.fleet-map-pin.fleet-partner,.fleet-map-pin.fleet-guest{border-color:#ff5d68;box-shadow:0 0 8px #ff4d63}
+.fleet-map-pin.fleet-client{border-color:#72e7a7;box-shadow:0 0 7px #56ad86}
+.fleet-map-pin img{width:100%;height:100%;object-fit:cover;display:block}
+.device-mesh{position:relative;height:275px;max-width:570px;margin:10px auto}
+.device-mesh svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible;filter:drop-shadow(0 0 5px #5ce9ff)}
+.device-mesh path{stroke:#234d6a;stroke-width:1;vector-effect:non-scaling-stroke;stroke-dasharray:4 4}
+.device-mesh path.connected{stroke:#66e7ff;stroke-width:2;stroke-dasharray:none}
+.device-mesh button{position:absolute;left:var(--node-x);top:var(--node-y);transform:translate(-50%,-50%);max-width:min(100px,24%);font-size:11px;white-space:normal;overflow-wrap:anywhere}
+.device-list{display:flex;gap:8px;flex-wrap:wrap}
+.sn-public-offer{display:grid;grid-template-columns:54px 1fr;gap:10px;align-items:center;margin-bottom:7px;width:100%;text-align:left}
+.sn-public-offer span,.sn-public-offer strong{display:block}
+.sn-public-offer img{width:54px;height:54px;object-fit:cover;border-radius:8px}
 #sn-news{position:fixed;inset:0;z-index:41;pointer-events:none}
 #sn-news[hidden],#sn-news [hidden]{display:none}
 .news-line{
@@ -439,7 +491,7 @@ textarea.field,#sn-support-matter{min-height:88px}
 #sn-news #sn-news-desk-open{width:var(--ctrl);height:var(--ctrl);min-height:0;padding:0;border-radius:10px;font-size:18px;display:grid;place-items:center;position:absolute;right:var(--safe-r);top:calc(var(--safe-t) + var(--top-row) + var(--ctrl) + 16px);pointer-events:auto;margin:0}
 .news-tile .moving-preview{position:absolute;pointer-events:none;border:0;width:240px;height:200px;transform:scale(.13);transform-origin:top left;left:3px;top:5px}
 .news-desk-tabs{display:flex;flex-wrap:wrap;gap:4px;padding:0 8px}
-.home-panel [data-act^="map-"][aria-pressed="true"],.news-desk-tabs .sheet-go[aria-pressed="true"]{background:#4df0ff;color:#041018}
+.news-desk-tabs .sheet-go[aria-pressed="true"]{background:#4df0ff;color:#041018}
 .news-desk-clip{width:100%;text-align:left;background:transparent;border:0;cursor:pointer;display:flex;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid rgba(126,233,255,.23);color:#e8fbff;text-decoration:none;font:600 13px/1.25 system-ui}
 .news-desk-clip img{width:68px;height:44px;object-fit:cover;border-radius:6px}
 .news-desk-clip small,.market-row small{display:block;color:#9ad7e8;font:500 11px system-ui;margin-top:2px}
@@ -497,6 +549,9 @@ textarea.field,#sn-support-matter{min-height:88px}
 .drawer-cart-links .chat-button{width:100%}
 .drawer-cart-line{flex-direction:column;align-items:stretch}
 .drawer-cart-line .primary,.place-order{display:block;width:100%;min-height:46px;background:#103f70;color:white;font-weight:750}
+.drawer-cart-line .primary:not(:disabled),.place-order:not(:disabled){border-color:#a0f8ff;background:linear-gradient(135deg,#126971,#17477d);box-shadow:0 0 13px #4df0ff64,inset 0 0 10px #b1f4ff25}
+.profile-item-qty [data-act="qty-plus"]:not(:disabled){border-color:#62edff;background:#114d63;color:#dcfbff;box-shadow:0 0 7px #4df0ff52}
+.profile-menu-item{padding:8px;border:1px solid #295269;border-radius:9px;background:#0a2034}
 .tracking-order{text-align:left}
 .delivery-destination{font-size:27px;line-height:30px;text-align:center;filter:drop-shadow(0 0 5px #38d8ff)}
 @media(prefers-reduced-motion:no-preference){.delivery-destination{animation:delivery-pulse 1.2s ease-in-out infinite alternate}@keyframes delivery-pulse{to{filter:drop-shadow(0 0 10px #00eaff) brightness(1.4)}}}
@@ -511,6 +566,13 @@ textarea.field,#sn-support-matter{min-height:88px}
 .home-account-id{overflow-wrap:anywhere}
 .home-build{display:flex;gap:12px;color:#9ad7e8;font-size:13px}
 .home-build b{color:#e8fbff}
+.home-brightness-label{display:flex;align-items:center;justify-content:space-between;gap:12px;color:#e8fbff;font-weight:700}
+#brightness-value{color:#9ad7e8;font-variant-numeric:tabular-nums}
+#map-brightness{display:block;width:100%;min-height:48px;margin:0;accent-color:#4df0ff;cursor:pointer;touch-action:none}
+.home-update-button{display:block;width:100%;min-height:56px;margin-top:12px;border:1px solid #a0f8ff;border-radius:12px;background:#103f55;color:#efffff;font:800 17px system-ui;box-shadow:0 0 16px rgba(77,240,255,.42),inset 0 0 12px rgba(77,240,255,.18)}
+.home-update-button:hover{background:#16526b}
+.home-update-button:disabled{opacity:.7;cursor:wait}
+#home-update-status:empty{display:none}
 .home-roles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px}
 .home-roles .sheet-go{justify-content:space-between;margin:0}
 .home-roles button[aria-pressed="true"]{border-color:#7dff9a;color:#d6ffe1}
@@ -542,7 +604,7 @@ textarea.field,#sn-support-matter{min-height:88px}
 
 <header id="top">
   <button type="button" id="sn-burger" aria-label="Menu" aria-expanded="false" aria-controls="menu">☰</button>
-  <button type="button" id="sn-resources" aria-label="Device resources" aria-controls="sn-resource-dialog"><canvas id="sn-spark" width="100" height="42" aria-hidden="true"></canvas></button>
+  <button type="button" id="sn-resources" aria-label="Device resources" aria-description="Battery, RAM, CPU and network" aria-controls="sn-resource-dialog" aria-expanded="false"><span id="sn-resource-legend" aria-hidden="true"><span>BAT</span><span>RAM</span><span>CPU</span><span>NET</span></span><canvas id="sn-spark" width="100" height="42" aria-hidden="true"></canvas></button>
   <button type="button" id="logo" aria-label="Astranov.eu Home" aria-controls="sheet" aria-expanded="false">ASTRANOV.EU</button>
   <button id="sn-radar" type="button" aria-label="Radar" aria-expanded="false" aria-controls="sheet"><span id="sn-radar-sweep"></span><span id="sn-radar-blips"></span></button>
   <span id="sn-radar-status" role="status"></span>
@@ -550,24 +612,27 @@ textarea.field,#sn-support-matter{min-height:88px}
 </header>
 <button type="button" id="sn-pending-orders" aria-controls="sheet" hidden>Orders</button>
 
-<button type="button" id="sn-power" class="off" aria-label="Receive offers" aria-description="Hold for three seconds to toggle" aria-pressed="false">
+<button type="button" id="sn-power" class="on" aria-label="Receive offers" aria-pressed="true">
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 2v9M7 5a8 8 0 1 0 10 0"/></svg>
 </button>
-<output id="sn-power-count" aria-live="polite"></output>
+<aside id="sn-map-call" hidden aria-label="SpaceNet call"><p role="status"></p><video hidden autoplay playsinline></video><audio autoplay></audio><div class="map-call-actions"></div></aside>
 <aside id="sn-order-guidance" hidden><span role="status" id="sn-order-status"></span><button type="button" aria-label="Dismiss system message" id="sn-guidance-close">×</button></aside>
-<button type="button" id="sn-sound" aria-label="Sound settings" aria-haspopup="dialog">
+<button type="button" id="sn-sound" aria-label="Volume" aria-controls="sn-volume-panel" aria-expanded="false">
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M3 9h4l5-4v14l-5-4H3zM16 9a4 4 0 0 1 0 6M19 6a8 8 0 0 1 0 12"/><path class="sound-mute" d="M3 3l18 18"/></svg>
 </button>
-<dialog id="sn-sound-dialog" aria-labelledby="sn-sound-title">
-  <div class="sheet-bar"><b id="sn-sound-title" class="sheet-ttl">Sound</b><form method="dialog"><button class="sheet-x">Close</button></form></div>
-  <label>Enable sound<input name="enabled" type="checkbox"></label>
-  <label>News<input name="news" type="range" min="0" max="100"></label>
-  <label>Offers<input name="offers" type="range" min="0" max="100"></label>
-  <label>Ambient<input name="ambient" type="range" min="0" max="100"></label>
-  <label>AI helper<input name="helper" type="range" min="0" max="100"></label>
-</dialog>
+<section class="sn-rail" id="sn-volume-panel" hidden aria-label="Volume">
+  <output id="sn-volume-value" for="sn-volume">0%</output><input type="range" id="sn-volume" min="0" max="100" aria-label="Volume">
+</section>
+<button type="button" class="sheet-go" id="sn-brightness" aria-label="Map brightness" aria-controls="sn-brightness-panel" aria-expanded="false">☀</button>
+<section class="sn-rail" id="sn-brightness-panel" hidden aria-label="Map brightness">
+  <output id="brightness-value" for="map-brightness"></output><input type="range" id="map-brightness" min="35" max="120" aria-label="Map brightness">
+</section>
+<aside id="sn-install-entry" hidden aria-label="Install SpaceNet">
+  <button type="button" class="home-update-button" data-act="home-install">Install SpaceNet · AV€</button>
+  <button type="button" class="sheet-x" data-act="install-dismiss" aria-label="Dismiss install">×</button>
+</aside>
+<button type="button" class="sheet-go" id="sn-latest-offers" data-act="latest-offers">Latest offers</button>
 <aside id="sn-news" aria-label="Video news" hidden>
-  <button type="button" class="sheet-go" id="sn-news-desk-open" data-act="news-desk" aria-label="News" title="News">📰</button>
   <div id="sn-news-pins"></div>
 </aside>
 <button type="button" id="sn-support" aria-label="Support">
@@ -580,6 +645,7 @@ textarea.field,#sn-support-matter{min-height:88px}
 
 <nav id="menu" hidden>
   <button type="button" id="sn-list-vendor">🏪 List vendor here</button>
+  <button type="button" id="sn-scan-nearby">Scan nearby shops</button>
   <button type="button" id="sn-news-menu">News</button>
   <button type="button" id="sn-transactions-menu">Transactions</button>
   <button type="button" id="sn-support-menu">SUPPORT DESK</button>
@@ -614,10 +680,13 @@ textarea.field,#sn-support-matter{min-height:88px}
   <canvas id="sn-resource-chart" width="600" height="200" aria-hidden="true"></canvas>
   <dl id="sn-resource-readings"></dl>
   <p id="sn-monitor-source" role="status">Browser readings · CPU and memory reflect this page.</p>
+  <div id="sn-resource-fleet"></div>
+  <section class="profile-section"><h3>Crawlers</h3><p id="sn-crawler-state" class="note" role="status"></p><button class="sheet-go" type="button" id="sn-restart-crawlers">Re-initiate crawlers</button></section>
   <button class="sheet-go" type="button" id="sn-connect-monitor">Connect readings file</button>
   <details><summary>Read this computer’s hardware</summary><p>Download the helper to your computer. With Python installed, run <code>python -m pip install psutil</code>, then <code>python astranov_monitor.py</code>. Connect the generated <code>astranov-resources.json</code> file here in desktop Chrome or Edge. Keep the helper running while monitoring. On Windows, CPU temperature can be read when LibreHardwareMonitor is running and exposes a CPU sensor.</p><a href="/downloads/astranov_monitor.py" download>Download hardware monitor</a></details>
-</section><section id="radar-section" hidden><header><b>Radar</b><button class="sheet-x" type="button" id="radar-close" aria-label="Close radar">×</button></header><div id="radar-display"></div><div id="radar-panel"><p id="radar-heading"></p><button class="sheet-go" data-act="radar-game">Play hide-and-seek</button><div id="radar-game"></div><div id="radar-targets"></div></div></section></div>
+</section><section id="radar-section" hidden><header><b>Radar</b><button class="sheet-x" type="button" id="radar-close" aria-label="Close radar">×</button></header><div id="radar-display"></div><div id="radar-panel"><p id="radar-heading"></p><div id="radar-targets"></div></div></section></div>
   <div id="sn-drawer-cart" hidden></div>
+  <div id="sn-drawer-context"></div>
 </div>
 
 
@@ -626,10 +695,10 @@ textarea.field,#sn-support-matter{min-height:88px}
 <div id="toast" role="status"></div>
 <div id="line" role="status"></div>
 
-<script src="/js/vendor/leaflet.js?v=4482"></script>
-<script src="/js/spacenet/partners/types.js?v=4482"></script>
-<script src="/js/spacenet/partners/client.js?v=4482"></script>
-<script src="/js/spacenet/app.js?v=4482"></script>
-<script src="/js/spacenet/auth.js?v=4482"></script>
+<script src="/js/vendor/leaflet.js?v=4485"></script>
+<script src="/js/spacenet/partners/types.js?v=4485"></script>
+<script src="/js/spacenet/partners/client.js?v=4485"></script>
+<script src="/js/spacenet/app.js?v=4485"></script>
+<script src="/js/spacenet/auth.js?v=4485"></script>
 </body>
 </html>

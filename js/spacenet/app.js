@@ -1,5 +1,5 @@
 /*
- * SpaceNet 4482
+ * SpaceNet 4485
  *
  * Astranov Script is the project's name for this stack:
  * - JavaScript for the SpaceNet browser app and Node.js API handlers.
@@ -11,7 +11,7 @@
  */
 (function () {
   "use strict";
-  var VER = "4482";
+  var VER = "4485";
   var INTRO_MS = 13000;
   var LAND = [], BORDERS = [];
   function unpackLines(pack) {
@@ -104,7 +104,7 @@
   var plotMark = null;
   var actorMarks = [];
   var peerThread = null;
-  var gpsWatchId = 0;
+  var gpsWatchId = null;
   var verifyState = { vendor: false, client: false, driver: false };
   var cart = { items: {}, comment: "" };
   var FEE_PCT = 0.03;
@@ -233,9 +233,14 @@
   var paypalReturnPending = false;
   async function finishPayPalReturn() {
     var params = new URLSearchParams(location.search);
-    if (paypalReturnPending || params.get("paypal") !== "success" || !params.get("token")) return;
+    if (paypalReturnPending) return;
+    var me=checkoutAccount(), explicit=params.get("paypal")==="success" && params.get("token");
+    var pending=recoveryRead("paypal",me);
+    if (params.get("paypal")==="cancel") {recoveryWrite("paypal",me,null);return;}
+    var oid=explicit || pending?.id, isWallet=explicit ? params.get("wallet")==="1" : !!pending;
+    if (!oid || isWallet && !me) return;
+    if (explicit && isWallet) recoveryWrite("paypal",me,{id:oid});
     paypalReturnPending = true;
-    var oid = params.get("token"), isWallet = params.get("wallet") === "1";
     try {
       var response = await fetch("/api/paypal/capture-order", {
         method: "POST",
@@ -244,11 +249,12 @@
       });
       var result = await response.json();
       if (!response.ok || !result.ok) {
-        openSheet("PayPal confirmation", '<p class="note">' + (response.status === 403 ? "Sign in with the account that started this top-up." :
+        openSheet("PayPal confirmation", '<p class="note">' + (result.error==="paypal_payee_mismatch" ? "PayPal did not confirm the SpaceNet receiving account." : response.status === 403 ? "Sign in with the account that started this top-up." :
           "Confirmation is pending. Reload to retry this payment.") + '</p>');
         return;
       }
       if (result.wallet) {
+        recoveryWrite("paypal",me,null);
         try {
           var pending = JSON.parse(localStorage.getItem("sn:wallet-order") || "null");
           var seenKey = "sn:wallet-seen:" + result.captureId;
@@ -1143,6 +1149,7 @@
     fetchJson("/js/spacenet/assets/country-outlines.json?v=" + VER).then(function (rows) {
       if (!Array.isArray(rows)) return;
       eventOutlines = rows;
+      if (regionLevel === "International") paintCountryBoundaries();
       if (globeRadar.target && globeRadar.target.clip) globeRadar.target.country = eventCountry(globeRadar.target);
     });
     fetchJson("/js/spacenet/assets/news-regions.json?v=" + VER).then(function (regions) {
@@ -1245,6 +1252,7 @@
       if (!d.moved || e.type === "pointercancel" || nowMs() - d.lastT > 100) {
         vel.yaw = 0; vel.pitch = 0;
       }
+      if (!d.moved && e.type !== "pointercancel") {resetMapDrawer();setDrawerHeight(collapsedDrawerH());}
     }
     canvas.addEventListener("pointerup", up);
     canvas.addEventListener("pointercancel", up);
@@ -1280,11 +1288,14 @@
       pitch: Math.max(-1.15, Math.min(1.15, (pt.lat * Math.PI) / 180))
     };
   }
-  var regionMap, regionLevel="", countryLayers, chosenNation, cityOutline, regionRequest=0, regionFitting=false, countryZoom=4;
+  var regionMap, regionLevel="", countryLayers, chosenNation, cityOutline, cityBoundaries;
+  var regionRequest=0, cityBoundaryRequest=0, regionFitting=false, countryZoom=4, municipalityPoint;
   function hideRegions() {
     regionLevel="";
     regionRequest++;
+    cityBoundaryRequest++;
     $("region-map").hidden=true;
+    clearFleetMap();
   }
   function focusCity(point) {
     hideRegions();
@@ -1292,53 +1303,99 @@
   }
   async function selectMunicipality(point) {
     var revision=++regionRequest;
-    aim=point;
+    municipalityPoint=point;
     if(cityOutline){cityOutline.remove();cityOutline=null;}
     var params=new URLSearchParams({format:"jsonv2",lat:point.lat,lon:point.lng,zoom:10,polygon_geojson:1,polygon_threshold:0.001});
     var place=await fetchJson("https://nominatim.openstreetmap.org/reverse?"+params);
     if(revision!==regionRequest || regionLevel!=="National")return;
     var geometry=place?.geojson;
+    regionFitting=true;
     if(geometry && ["Polygon","MultiPolygon"].includes(geometry.type)){
       cityOutline=L.geoJSON(geometry,{style:{color:"#5ff5ff",fillOpacity:.18},bubblingMouseEvents:false}).addTo(regionMap);
       cityOutline.on("click",e=>focusCity(e.latlng));
-      regionMap.fitBounds(cityOutline.getBounds(),{padding:[35,70],maxZoom:11});
+      regionMap.fitBounds(cityOutline.getBounds(),{padding:[35,70],maxZoom:11,animate:false});
     }else{
       cityOutline=L.circleMarker(point,{radius:7,color:"#5ff5ff",bubblingMouseEvents:false}).addTo(regionMap).on("click",()=>focusCity(point));
       regionMap.setView(point,10);
     }
+    regionFitting=false;
     $("sn-level").textContent=(place?.name || "Selected location")+" · tap again for streets";
+    paintViewBtn();
+  }
+  async function loadCityBoundaries() {
+    var revision=++cityBoundaryRequest;
+    if (regionLevel !== "National" || regionMap.getZoom() < 8) {
+      if (cityBoundaries) { cityBoundaries.remove(); cityBoundaries=null; }
+      return;
+    }
+    var bounds=regionMap.getBounds();
+    var bbox=[Math.max(-90,bounds.getSouth()),Math.max(-180,bounds.getWest()),
+      Math.min(90,bounds.getNorth()),Math.min(180,bounds.getEast())].map(value=>value.toFixed(3)).join(",");
+    var data=await fetchJson("/api/find?op=city-boundaries&bbox="+encodeURIComponent(bbox));
+    if (revision!==cityBoundaryRequest || regionLevel!=="National" || !data?.features?.length) return;
+    if (cityBoundaries) cityBoundaries.remove();
+    cityBoundaries=L.geoJSON(data,{
+      style:{color:"#6cd7f6",weight:2,fillOpacity:.12},
+      onEachFeature:function (feature,layer) {
+        var label=document.createElement("span");
+        label.textContent=feature.properties.name;
+        layer.bindTooltip(label);
+        layer.on("click",function (event) {
+          L.DomEvent.stopPropagation(event.originalEvent);
+          focusCity(event.latlng);
+        });
+      }
+    }).addTo(regionMap);
+  }
+  function paintCountryBoundaries() {
+    if (countryLayers) countryLayers.remove();
+    countryLayers=L.layerGroup().addTo(regionMap);
+    var countryShape;
+    (chosenNation?[chosenNation]:eventOutlines).forEach(row=>{
+      var polygons=row[1].map(poly=>poly[1].map(ring=>ring.map(([lng,lat])=>[lat,lng])));
+      var shape=L.polygon(polygons,{weight:chosenNation?3:1,color:chosenNation?"#5ff5ff":"#2492be",
+        fillOpacity:chosenNation ? .08 : .12,bubblingMouseEvents:false}).addTo(countryLayers);
+      if (chosenNation) countryShape=shape;
+      var name=document.createElement("span");
+      name.textContent=row[0];
+      shape.bindTooltip(name);
+      shape.on("click",e=>chosenNation?selectMunicipality(e.latlng):showRegions(e.latlng,row));
+    });
+    return countryShape;
   }
   function showRegions(point,country) {
     if(!point || !window.L)return;
+    resetMapDrawer();
+    setDrawerHeight(collapsedDrawerH());
     $("region-map").hidden=false;
     regionLevel=country?"National":"International";
     tierI=3;aim=point;intro=false;fly=null;
     if(!regionMap){
       regionMap=L.map("region-map",{zoomControl:false,minZoom:2,maxZoom:16});
       L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",{attribution:"© OpenStreetMap contributors"}).addTo(regionMap);
-      regionMap.on("click",e=>{if(regionLevel==="National")selectMunicipality(e.latlng);});
+      regionMap.on("click",e=>{
+        resetMapDrawer();
+        setDrawerHeight(collapsedDrawerH());
+        if(regionLevel==="National")selectMunicipality(e.latlng);
+      });
+      regionMap.on("moveend",()=>{if(!regionFitting && regionLevel==="National")loadCityBoundaries();refreshFleetMap();});
       regionMap.on("zoomend",()=>{
         if(regionFitting || !regionLevel)return;
         var zoom=regionMap.getZoom(),center=regionMap.getCenter();
         if(regionLevel==="International" && zoom<=2){hideRegions();settleTier(2,center);paintViewBtn();}
         else if(regionLevel==="International" && zoom>=5){var nation=eventCountry(center);if(nation)showRegions(center,nation);}
-        else if(regionLevel==="National" && zoom<countryZoom-1)showRegions(center);
+        else if(regionLevel==="National" && zoom<countryZoom)showRegions(center);
         else if(regionLevel==="National" && zoom>=13)focusCity(center);
 
       });
     }
     regionRequest++;
-    if(countryLayers)countryLayers.remove();
+    cityBoundaryRequest++;
+    municipalityPoint=null;
     if(cityOutline){cityOutline.remove();cityOutline=null;}
-    countryLayers=L.layerGroup().addTo(regionMap);
-    var countryShape;
-    (country?[country]:eventOutlines).forEach(row=>{
-      var polygons=row[1].map(poly=>poly[1].map(ring=>ring.map(([lng,lat])=>[lat,lng])));
-      var shape=L.polygon(polygons,{weight:country?3:1,color:country?"#5ff5ff":"#2492be",fillOpacity:country ? .08 : .12,bubblingMouseEvents:false}).addTo(countryLayers);
-      if(country)countryShape=shape;
-      shape.on("click",e=>country?selectMunicipality(e.latlng):showRegions(e.latlng,row));
-    });
+    if(cityBoundaries){cityBoundaries.remove();cityBoundaries=null;}
     chosenNation=country;
+    var countryShape=paintCountryBoundaries();
     regionFitting=true;regionMap.invalidateSize();
     if(countryShape){
       var bounds=country[1].find(poly=>insideCountryRing(point,poly[1][0]))?.[0];
@@ -1346,6 +1403,7 @@
       countryZoom=regionMap.getZoom();
     }else regionMap.setView(point,3,{animate:false});
     regionFitting=false;
+    if (country) loadCityBoundaries();
     paintViewBtn();
   }
   function stepTier(dir, sx, sy) {
@@ -1354,7 +1412,9 @@
       var pt=regionMap.getCenter();
       if(dir>0 && regionLevel==="International"){hideRegions();settleTier(2,pt);paintViewBtn();}
       else if(dir>0)showRegions(pt);
-      else if(regionLevel==="National")focusCity(aim || pt);
+      else if(regionLevel==="National" && municipalityPoint)focusCity(municipalityPoint);
+      else if(regionLevel==="National" && regionMap.getZoom()<8)regionMap.setView(aim || pt,8);
+      else if(regionLevel==="National")selectMunicipality(pt);
       else {var country=eventCountry(pt);if(country)showRegions(pt,country);else say("Tap a country to focus its boundaries.");}
       return true;
     }
@@ -1400,8 +1460,9 @@
     if (vendor) { setDrop(pt); return; }
     say("Pinned " + pt.lat.toFixed(4) + "," + pt.lng.toFixed(4) + " · tap GPS to recalibrate");
   }
-  function locate(then) {
+  function locate(then, unavailable) {
     if (!navigator.geolocation) {
+      if (unavailable) return unavailable();
       say("GPS denied. Long tap the globe to pin YOU. Tap GPS again to retry.");
       return;
     }
@@ -1410,15 +1471,19 @@
     navigator.geolocation.getCurrentPosition(
       function (pos) {
         if (seq !== gpsSeq) return;
-        then({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+        then(recordGpsFix(pos.coords));
       },
       function () {
         navigator.geolocation.getCurrentPosition(
           function (p) {
             if (seq !== gpsSeq) return;
-            then({ lat: p.coords.latitude, lng: p.coords.longitude });
+            then(recordGpsFix(p.coords));
           },
-          function () { if (seq === gpsSeq) say("GPS denied. Long tap the globe to pin YOU. Tap GPS again to retry."); },
+          function () {
+            if (seq !== gpsSeq) return;
+            if (unavailable) unavailable();
+            else say("GPS denied. Long tap the globe to pin YOU. Tap GPS again to retry.");
+          },
           { enableHighAccuracy: false, timeout: 12000, maximumAge: 60000 }
         );
       },
@@ -1462,13 +1527,13 @@
       locate(function (pt) { land(pt, true); }); /* true = fly + open street map */
     }, true);
   }
-  var websiteProfiles = new Map(), enrichmentRunning = false;
+  var discoveredShops = [], websiteProfiles = new Map(), enrichmentRunning = false;
   async function enrichVisibleShops() {
     if (enrichmentRunning) return;
     enrichmentRunning=true;
     try {
       while (cityOn && map) {
-        var batch=shops.filter(shop=>shop.discovered && shop.website && map.getBounds().contains([shop.lat,shop.lng]) && !websiteProfiles.has(shop.id)).slice(0,2);
+        var batch=discoveredShops.filter(shop=>shop.website && !shop.externalOrdering && map.getBounds().contains([shop.lat,shop.lng]) && !websiteProfiles.has(shop.id)).slice(0,2);
         if (!batch.length) break;
         await Promise.all(batch.map(async function(shop){
           websiteProfiles.set(shop.id,{});
@@ -1476,9 +1541,9 @@
           if (!data?.registered) return;
           var profile={};
           if (data.items?.some(item=>!item.sample)) profile.menu=data.items;
-          for (var key of ["logo","cover","messaging","phone"]) if(data[key]) profile[key]=data[key];
+          for (var key of ["logo","cover","messaging","email","phone","website","hours","streetAddress"]) if(data[key]) profile[key]=data[key];
           websiteProfiles.set(shop.id,profile);
-          var current=shops.find(row=>row.id===shop.id);
+          var current=discoveredShops.find(row=>row.id===shop.id);
           if(current) Object.assign(current,profile);
           var marker=shopMarks.find(mark=>mark.options.vendorId===shop.id);
           if(current && marker && profile.logo) marker.setIcon(L.divIcon({className:"actor-pin",html:vendorLogo(current),iconSize:[32,32],iconAnchor:[16,16]}));
@@ -1486,53 +1551,132 @@
       }
     } finally {enrichmentRunning=false;}
   }
-  var discoveredArea = "", discoveryUntil = 0;
-  function discoverNearby(pt) {
-    var area = pt.lat.toFixed(2) + "," + pt.lng.toFixed(2);
-    if (area === discoveredArea && Date.now() < discoveryUntil) return;
+  var discoveredArea = "", discoveryUntil = 0, discoveryRequest = 0, scanningNearby = false, nearbyScanResults = [];
+  var vendorCrawlerState="Waiting for a map area.", newsCrawlerState="Waiting for a refresh.";
+  function paintCrawlerState() {
+    $("sn-crawler-state").textContent="Shops: "+vendorCrawlerState+" News: "+newsCrawlerState;
+    $("sn-restart-crawlers").disabled=vendorCrawlerState==="Scanning…" || newsCrawlerState==="Refreshing…";
+  }
+  function restartCrawlers() {
+    refreshNewsDesk("events",true);
+    if (cityOn && map) discoverNearby(map.getCenter(),"the map centre");
+    else if (here) discoverNearby(here,"your location");
+    else { vendorCrawlerState="Open a street map or use GPS to select an area."; paintCrawlerState(); }
+  }
+  function scanNearbyShops() {
+    if (scanningNearby) return;
+    scanningNearby = true;
+    showDrawerPlacement("Nearby shops",'<p id="nearby-scan-status" role="status">Finding your location…</p>');
+    function scanAt(point, centerLabel) {
+      if (!$("nearby-scan-status")) { scanningNearby = false; return; }
+      if (!cityOn || centerLabel === "your location") openCity(point);
+      $("nearby-scan-status").textContent="Scanning around "+centerLabel+"…";
+      discoverNearby(point,centerLabel);
+    }
+    if (recentGpsFix && Date.now()-gpsFixAt < 30000) return scanAt(recentGpsFix,"your location");
+    locate(point=>scanAt(point,"your location"),function () {
+      if (cityOn && map) scanAt(map.getCenter(),"the map centre");
+      else {
+        scanningNearby = false;
+        if ($("nearby-scan-status")) $("nearby-scan-status").textContent="Allow GPS or open a street map, then scan again.";
+      }
+    });
+  }
+  function paintNearbyScan(rows,point,data,label) {
+    if (!$("nearby-scan-status")) return;
+    nearbyScanResults=rows.filter(shop=>haversineKm(point,shop)<=.501)
+      .sort((a,b)=>haversineKm(point,a)-haversineKm(point,b)).slice(0,40);
+    var message = nearbyScanResults.length
+      ? (data?.cached ? "Showing saved listings within 500 m of " : "Showing shops within 500 m of ") + label + "."
+      : data?.vendors ? "No named shops were found within 500 m." : "The shop sources could not be reached. Try scanning again.";
+    if (data?.checking) message += " Checking live sources…";
+    var items = nearbyScanResults.map(shop=>
+      '<button type="button" class="pill" data-act="nearby-shop" data-id="'+escHtml(shop.id)+'"><div><b>'+escHtml(shop.name)+
+      '</b><span>'+escHtml([shop.category,Math.round(haversineKm(point,shop)*1000)+" m"].filter(Boolean).join(" · "))+'</span></div></button>'
+    ).join("");
+    showDrawerPlacement("Nearby shops",'<p id="nearby-scan-status" class="note" role="status">'+escHtml(message)+'</p>'+items+
+      (data?.attribution ? '<p class="note"><a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">'+escHtml(data.attribution)+'</a></p>' : ""));
+  }
+  var openedLinkedListing = false;
+  function discoverNearby(pt, scanLabel) {
+    var lat=pt.lat.toFixed(4), lng=pt.lng.toFixed(4), area=pt.lat.toFixed(3)+","+pt.lng.toFixed(3);
+    if (!scanLabel && (scanningNearby || (area === discoveredArea && Date.now() < discoveryUntil))) return;
+    var request=++discoveryRequest;
     discoveredArea = area;
     discoveryUntil = Date.now() + 300000;
-    var url = "/api/nearby-vendors?lat=" + pt.lat.toFixed(2) + "&lng=" + pt.lng.toFixed(2);
-    var key = "sn:nearby:" + area;
+    vendorCrawlerState="Loading nearby listings…";
+    paintCrawlerState();
+    var url = "/api/nearby-vendors?lat="+lat+"&lng="+lng+(scanLabel ? "&scan=1" : "");
+    var key = "sn:nearby:v2:" + area + (scanLabel ? ":scan" : "");
     function display(rows) {
-      if (area !== discoveredArea || !rows.length) return;
-      shops = rows.map(row => Object.assign({},row,websiteProfiles.get(row.id),{discovered:true})).concat(shops.filter(row => !row.discovered && !rows.some(saved => saved.id === row.id)));
+      if (request !== discoveryRequest) return;
+      discoveredShops = rows.map(row => {
+        var profile = websiteProfiles.get(row.id);
+        return Object.assign({}, row, profile, {discovered:true, menu:row.menu?.length ? row.menu : profile?.menu || []});
+      });
       if (cityOn) paintShopsOnMap();
       enrichVisibleShops();
       var listing = new URLSearchParams(location.search).get("listing");
-      var selected = listing && shops.find(shop=>shop.id===listing);
-      if (selected && !drawerProfile) openVendor(selected);
+      var selected = listing && discoveredShops.find(shop=>shop.id===listing);
+      if (selected && !drawerProfile && !openedLinkedListing) {
+        openedLinkedListing=true;
+        openVendor(selected);
+      }
     }
     var cached;
     try { cached = JSON.parse(localStorage.getItem(key)); } catch {}
-    if (cached?.vendors) display(cached.vendors);
-    fetchJson(url + "&saved=1").then(async function(data) {
-      if (area !== discoveredArea) return;
-      if (data?.vendors?.length) display(data.vendors);
-      if (data?.vendors?.length && (!cached || cached.checked > Date.now()-86400000)) {
-        try { localStorage.setItem(key,JSON.stringify({vendors:data.vendors,checked:cached?.checked || Date.now()})); } catch {}
+    if (cached?.vendors?.length) display(cached.vendors);
+    else display(discoveredShops.filter(shop => haversineKm(pt,shop) <= 1.5));
+    var liveRequest = scanLabel && fetchJson(url,{cache:"no-store",signal:AbortSignal.timeout(24000)});
+    fetchJson(url + "&saved=1",{signal:AbortSignal.timeout(6500)}).then(async function(data) {
+      if (request !== discoveryRequest) return;
+      var saved = data?.vendors?.length ? data.vendors : cached?.vendors || [];
+      if (data?.vendors?.length) display(saved);
+      if (saved.length) { vendorCrawlerState="Showing saved listings."; paintCrawlerState(); }
+      if (scanLabel && saved.length) paintNearbyScan(saved,pt,{...data,cached:true,checking:true},scanLabel);
+      if (saved.length) {
+        try { localStorage.setItem(key,JSON.stringify({vendors:saved,checked:cached?.checked,attempted:cached?.attempted})); } catch {}
+      }
+      if (!scanLabel && saved.length && cached?.checked > Date.now()-86400000) return;
+      if (!scanLabel && saved.length && cached?.attempted > Date.now()-900000) return;
+      vendorCrawlerState="Scanning…";
+      paintCrawlerState();
+      var fresh = await (liveRequest || fetchJson(url,{signal:AbortSignal.timeout(24000)}));
+      if (request !== discoveryRequest) return;
+      vendorCrawlerState=fresh?.vendors?.length
+        ? (fresh.cached ? "Using saved listings." : "Updated "+new Date().toLocaleTimeString()+".")
+        : saved.length ? "Live scan unavailable; showing saved listings." : "No live results.";
+      paintCrawlerState();
+      if (!fresh?.vendors?.length) {
+        if (saved.length) {
+          try { localStorage.setItem(key,JSON.stringify({vendors:saved,checked:cached?.checked,attempted:Date.now()})); } catch {}
+        } else discoveryUntil = Date.now()+30000;
+        if (scanLabel) paintNearbyScan(saved,pt,saved.length ? {...data,cached:true} : fresh || data,scanLabel);
         return;
       }
-      var fresh = await fetchJson(url);
-      if (!fresh?.vendors?.length) { if (area === discoveredArea) discoveryUntil = Date.now()+30000; return; }
-      var rows = Array.from(new Map([...(data?.vendors || []),...fresh.vendors].map(row => [row.id,row])).values());
-      try { localStorage.setItem(key,JSON.stringify({vendors:rows,checked:Date.now()})); } catch {}
-      display(rows);
-    });
+      var rows = new Map(saved.map(row => [row.id,row]));
+      fresh.vendors.forEach(row => {
+        var previous = rows.get(row.id);
+        var updates = Object.fromEntries(Object.entries(row).filter(([field,value]) => field !== "menu" && value != null && value !== ""));
+        rows.set(row.id, {...previous, ...updates, menu:previous?.menu?.length ? previous.menu : row.menu || []});
+      });
+      var vendors = Array.from(rows.values());
+      try { localStorage.setItem(key,JSON.stringify({vendors,checked:fresh.cached ? cached?.checked : Date.now(),attempted:Date.now()})); } catch {}
+      display(vendors);
+      if (scanLabel) paintNearbyScan(vendors,pt,fresh,scanLabel);
+    }).finally(function () { if (scanLabel) scanningNearby=false; });
   }
   var streetLayer;
-  function mapBrightness() {
-    var value=Number(localStorage.getItem("sn:map-brightness") || 100);
-    return Number.isFinite(value)?Math.max(35,Math.min(120,value)):100;
-  }
-  function applyMapTone(el) {
-    if(!el)return;
-    el.classList.toggle("dark-basemap",localStorage.getItem("sn:dark-map")==="1");
-    el.style.setProperty("--map-brightness",mapBrightness()+"%");
+  var mapBrightness = 100;
+  try {
+    var storedBrightness = Number(localStorage.getItem("sn:map-brightness") || mapBrightness);
+    if (Number.isFinite(storedBrightness)) mapBrightness = Math.max(35, Math.min(120, Math.round(storedBrightness)));
+  } catch (e) {}
+  function applyMapBrightness() {
+    document.documentElement.style.setProperty("--map-brightness", mapBrightness + "%");
   }
   function setStreetLayer() {
     if (!map) return;
-    applyMapTone($("city"));
     if (streetLayer) return;
     streetLayer = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
       maxZoom: 19, minZoom: 12,
@@ -1557,9 +1701,12 @@
       setStreetLayer();
       el.addEventListener("touchstart",e=>{if(e.touches.length>=2) routeFreeZoom=true;},{passive:true});
       map.on("click", function (e) {
-        if (pickingDestination) nameDestination(e.latlng);
+        if (pickingDestination) { nameDestination(e.latlng); return; }
+        if (chooseWorkspacePoint(e.latlng)) return;
+        resetMapDrawer();
+        setDrawerHeight(collapsedDrawerH());
       });
-      map.on("moveend", function () { if (cityOn) discoverNearby(map.getCenter()); });
+      map.on("moveend", function () { if (cityOn) {discoverNearby(map.getCenter());refreshFleetMap();} });
       map.on("zoomend", function () {
         if (cityOn && !fittingRoute && map.getZoom() <= map.getMinZoom()) closeCity();
       });
@@ -1572,12 +1719,12 @@
       var hold = 0, holdPt = null;
       el.addEventListener("contextmenu", function (e) {
         e.preventDefault();
-        if (!map || pickingDestination || e.button !== 2 || e.pointerType === "touch") return;
+        if (!map || pickingDestination || drawerPointPicker || e.button !== 2 || e.pointerType === "touch") return;
         var ll = map.mouseEventToLatLng(e);
         if (ll) listAt({ lat: ll.lat, lng: ll.lng });
       });
       el.addEventListener("pointerdown", function (e) {
-        if (pickingDestination || e.button || !e.isPrimary || e.target.closest(".leaflet-interactive")) {
+        if (pickingDestination || drawerPointPicker || e.button || !e.isPrimary || e.target.closest(".leaflet-interactive")) {
           cancelHold();
           return;
         }
@@ -1602,8 +1749,9 @@
     if (youMark) try { map.removeLayer(youMark); } catch (e) {}
     youMark = null;
     if (here && isFinite(here.lat)) {
-      youMark = L.circleMarker([here.lat, here.lng], { radius: 8, color: "#4df0ff", fillColor: "#4df0ff", fillOpacity: 0.9, weight: 2 }).addTo(map);
+      youMark = L.circleMarker([here.lat, here.lng], { radius: 8, color: "#4df0ff", fillColor: "#4df0ff", fillOpacity: 0.9, weight: 2, bubblingMouseEvents:false }).addTo(map);
       youMark.on("click", function (e) {
+        if (chooseWorkspacePoint(e.latlng)) return;
         if (pickingDestination) nameDestination(e.latlng);
         else if(trackingAccount===checkoutAccount() && trackedOrders.some(o=>["paid","accepted"].includes(o.state))) openTrackedOrder(trackedOrders.find(o=>["paid","accepted"].includes(o.state)).id);
         else if (!openOwnProfile() && window.SNAuth) SNAuth.open();
@@ -1611,6 +1759,8 @@
     }
     paintShopsOnMap();
     paintActorsOnMap();
+    paintOrderMapPins();
+    refreshFleetMap();
     discoverNearby(pt);
     paintCityRadar();
     paintViewBtn();
@@ -1618,6 +1768,8 @@
   }
   function closeCity() {
     if (!cityOn) return;
+    resetMapDrawer();
+    setDrawerHeight(collapsedDrawerH());
     if (pickingDestination) { endDestinationPick(); resumeCheckout(); }
     var center = map.getCenter();
     aim = { lat: center.lat, lng: center.lng };
@@ -1669,12 +1821,47 @@
   }
   var drawerPlacement = "";
   var drawerBeforePlacement = null;
-  function showDrawerPlacement(title, content) {
-    if (newsSelection) stopNews();
+  var drawerPointPicker = null;
+  var workspace;
+  function resetMapDrawer() {
+    if (drawerPointPicker) {
+      drawerPointPicker = null;
+      $("city").classList.remove("picking-workspace-point");
+    }
+    closeResourceMonitor();
+    if (radarExpanded) toggleRadar();
+    drawerProfile = null;
     drawerAI = false;
     drawerHome = false;
     drawerNews = "";
+    if (newsSelection) stopNews();
+    hiddenOfferId = offerActiveId;
     $("logo").setAttribute("aria-expanded", "false");
+    clearDrawerPlacement();
+    closeSheet();
+    $("sn-sheet-card").replaceChildren();
+    $("sheet").scrollTop = 0;
+  }
+  function pickWorkspacePoint(instruction, finish) {
+    if (!cityOn) openCity(here || aim || {lat:36.434,lng:28.226});
+    resetMapDrawer();
+    drawerPointPicker = finish;
+    $("city").classList.add("picking-workspace-point");
+    setDrawerHeight(collapsedDrawerH());
+    say(instruction);
+  }
+  function chooseWorkspacePoint(point) {
+    if (!drawerPointPicker) return false;
+    var finish = drawerPointPicker;
+    resetMapDrawer();
+    finish({ lat:point.lat, lng:point.lng });
+    return true;
+  }
+  function openWorkspacePeer(target,name,header) {
+    showDrawerPlacement(name,(header || "") + workspace.section(target,name));
+  }
+  function showDrawerPlacement(title, content) {
+    resetMapDrawer();
     if (!drawerPlacement) drawerBeforePlacement = { height: drawerH, scroll: $("sheet").scrollTop };
     drawerPlacement = '<section class="drawer-profile drawer-placement">' +
       '<header><h2>' + escHtml(title) + '</h2><button class="sheet-x" type="button" data-act="placement-close" aria-label="Close map actions">×</button></header>' +
@@ -1864,19 +2051,25 @@
     }
     return { ok: false, msg: "Unknown role." };
   }
-  var dispatchFix;
+  var dispatchFix, recentGpsFix, gpsFixAt = 0;
+  function recordGpsFix(coords) {
+    recentGpsFix = dispatchFix = {lat:coords.latitude,lng:coords.longitude};
+    gpsFixAt = Date.now();
+    return recentGpsFix;
+  }
   function ensureDriverGps() {
-    if (gpsWatchId || !navigator.geolocation) return;
+    if (gpsWatchId != null || !navigator.geolocation) return;
     try {
       gpsWatchId = navigator.geolocation.watchPosition(function (pos) {
         if (!pos || !pos.coords) return;
-        here = { lat: pos.coords.latitude, lng: pos.coords.longitude };
-        window.__SN_HERE = here;
         var firstFix=!dispatchFix;
-        dispatchFix = {lat:here.lat,lng:here.lng};
+        here = recordGpsFix(pos.coords);
+        window.__SN_HERE = here;
         if(firstFix && driverAvailable()) refreshDispatch();
         if (youMark && map) try { youMark.setLatLng([here.lat, here.lng]); } catch (e) {}
-      }, function () { dispatchFix=null; }, { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 });
+      }, function () {
+        if (Date.now()-gpsFixAt > 60000) dispatchFix=null;
+      }, { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 });
     } catch (e) {}
   }
   function startTransaction(actor) {
@@ -2030,7 +2223,7 @@
       return !isVendorRole(actor.role) || !shopMarks.some(function (mark) { return mark.options.vendorId === actor.id; });
     });
     rows.concat(loadTestPins(), savedDeliveryLocations()).forEach(function (a) {
-      if (a && a.role === "client" && a.accountId && a.accountId !== checkoutAccount()) return;
+      if (a && (a.role === "client" || a.role === "driver") && a.accountId && a.accountId !== checkoutAccount() && !isRoleOwner()) return;
       if (!a || !isFinite(a.lat) || !isFinite(a.lng)) return;
       var icon = isVendorRole(a.role) ? vendorLogo(a) : '<span aria-hidden="true">' + (actorIcons[a.role] || actorIcons.vendor) + '</span>';
       var title = (testRoles[a.role] || "Delivery service") + " · " + a.name;
@@ -2048,8 +2241,9 @@
         return label;
       }, { direction: "top" });
       mark.on("click", function (e) {
-        if (pickingDestination) { nameDestination(e.latlng); return; }
         if (e && e.originalEvent) L.DomEvent.stop(e.originalEvent);
+        if (chooseWorkspacePoint(e.latlng)) return;
+        if (pickingDestination) { nameDestination(e.latlng); return; }
         openActorSheet(a);
       });
       mark.addTo(map);
@@ -2136,7 +2330,8 @@
       ? '<h3>Free AI providers</h3><select id="sn-provider"><option value="groq">Groq</option><option value="gemini">Gemini</option><option value="openrouter">OpenRouter Free</option></select>' +
         '<input class="field" id="sn-provider-key" type="password" autocomplete="off" placeholder="Provider API key">' +
         '<button class="sheet-go" data-act="save-provider">Save provider key</button><p id="sn-provider-status" role="status"></p>' : "";
-    var menu = trackingMarkup() + userRoleMarkup() + (vendor && cartSubtotal() ? '<button class="sheet-go" data-act="checkout-return">Return to checkout</button> <button class="sheet-go" data-act="checkout-new-client">Add delivery address</button>' : '') + providerSettings + '<p>Google account · ' + (person.googleLinked ? 'Linked' : 'Unconfirmed') + '</p><p>Phone · ' +
+    workspace.loadRoles();
+    var menu = userRoleMarkup() + '<button class="sheet-go" data-act="map-pin-settings">Map pin and visibility</button>'  + (vendor && cartSubtotal() ? '<button class="sheet-go" data-act="checkout-return">Return to checkout</button> <button class="sheet-go" data-act="checkout-new-client">Add delivery address</button>' : '') + providerSettings + '<p>Google account · ' + (person.googleLinked ? 'Linked' : 'Unconfirmed') + '</p><p>Phone · ' +
       (person.phoneConfirmed ? 'Verified' : 'Unconfirmed') + '</p>' +
       '<label>Phone with country code<input id="sn-phone-number" type="tel" class="field" value="' + escHtml(person.phone || "") + '"></label>' +
       '<label>WhatsApp verification code<input id="sn-phone-code" inputmode="numeric" class="field"></label>' +
@@ -2150,12 +2345,8 @@
       }).join("") +
       '<button type="button" class="sheet-go" data-act="home-account">Manage account</button>';
     showDrawerProfile({ id: person.id, self: true, role: "client", name: person.name || "Your profile",
-      photo: person.photo, cover: person.cover, phone: person.phone }, menu);
+      photo: fleetPinAccount===person.id && fleetPinPreferences.photo || person.photo, cover: person.cover, phone: person.phone }, menu);
     return true;
-  }
-  function profileMessages(actor) {
-    var account = checkoutAccount();
-    return account ? loadAccountRows("profile-messages", account).filter(function (row) { return row.profile === profileId(actor); }).slice(0, 10) : [];
   }
   function profileIsVendor(actor) {
     var role = profileRole(actor);
@@ -2169,8 +2360,7 @@
     if(!info || info.actor!==profileId(actor) || info.viewer!==checkoutAccount()) return "";
     if(!info.data?.linked) return '<p class="note">'+(info.data?.ok?"No linked user account.":"Account information unavailable.")+'</p>';
     var data=info.data;
-    return '<section class="profile-section"><h3>User account</h3><p>'+[data.name,data.email,data.phone,data.id].filter(Boolean).map(escHtml).join(' · ')+'</p><div class="home-roles">'+Object.keys(homeRoleLabels).map(role=>
-      '<button class="sheet-go" data-act="owner-role" data-role="'+role+'" aria-pressed="'+!!data.switches[role]+'">'+homeRoleLabels[role]+' · '+(data.switches[role]?'On':'Off')+'</button>').join('')+'</div></section>';
+    return '<section class="profile-section"><h3>User account</h3><p>'+[data.name,data.email,data.phone,data.id].filter(Boolean).map(escHtml).join(' · ') + '</p></section>';
   }
   async function fetchOwnerProfile(actor,role,enabled) {
     var viewer=checkoutAccount(), key=profileId(actor);
@@ -2209,38 +2399,22 @@
       (actor.self ? '' :
        '<nav class="profile-arrows"><button data-act="scroll-profile" data-id="vendor-menu" aria-label="Up to menu">↑ Menu</button>' +
         (stats ? '<button data-act="scroll-profile" data-id="vendor-pending">↓ Orders</button>' : '') +
-        '<button data-act="scroll-profile" data-id="profile-messaging">↓ Messages</button></nav><section class="profile-section" id="vendor-menu"><h3>Menu</h3>' +
+        '</nav><section class="profile-section" id="vendor-menu"><h3>Menu</h3>' +
         (stats && actor.discovered ? '<button class="sheet-go" data-act="review-listing">Review listing submissions</button>' : '') +
         ((stats?.can_manage_menu || actor.canEdit && actor.editorAccount===checkoutAccount()) ? '<button type="button" class="sheet-go" data-act="import-test-menu">Import menu</button>' : '') +
         profile.menu + '</section>' + (stats ? pendingMarkup(actor) : '') +
-      '<section class="profile-section"><h3>Posts</h3>' +
+      (posts.length || actor.test ? '<section class="profile-section"><h3>Posts</h3>' +
       posts.map(function (post) {
         return '<div class="profile-entry"><p>' + escHtml(post.text || post.note || post.title) + '</p>' +
           (post.t && Number.isFinite(new Date(post.t).getTime()) ? '<time>' + escHtml(transactionDate(post.t)) + '</time>' : '') + '</div>';
       }).join("") +
-      (posts.length ? '' : '<p class="note">No posts yet.</p>') +
       (actor.test ? '<form data-profile-action="post"><label class="profile-label">New test post<textarea class="field" name="text" maxlength="500" required></textarea></label>' +
-        '<button type="submit" class="sheet-go">Post</button><p class="note" role="status"></p></form>' : '') + '</section>' +
-      '<section class="profile-section" id="profile-messaging"><h3>Messaging</h3>' +
-      (stats?.can_manage_menu ? '<button class="sheet-go" data-act="order-inbox">Order messages</button>' : '') +
-      ((noticeAccount===checkoutAccount() && privateNotices?.peer===profileId(actor) && privateNotices.thread?.length ?
-        privateNotices.thread.map(m=>({text:(m.outgoing?"You · ":"Received · ")+m.body,created_at:m.created_at})) : profileMessages(actor)).map(function (entry) {
-        return '<div class="profile-entry"><p>' + escHtml(entry.text) + '</p><time>' +
-          escHtml(transactionDate(entry.created_at)) + '</time></div>';
-      }).join("") || '<p class="note">No messages yet.</p>') +
-      (checkoutAccount()
-        ? '<form data-profile-action="message"><label>To<select class="field" name="team"><option value="">This profile</option><option value="ambassador">Ambassadors</option><option value="admin">Administrators</option><option value="owner">Owners</option></select></label><label class="profile-label">Message<textarea class="field" name="text" maxlength="1000" required></textarea></label>' +
-          '<button type="submit" class="sheet-go primary">Send message</button><p class="note" role="status"></p></form>'
-        : '<button type="button" class="sheet-go" data-act="profile-sign-in">Sign in to message</button>') + '</section></article>');
+        '<button type="submit" class="sheet-go">Post</button><p class="note" role="status"></p></form>' : '') + '</section>' : '') +
+      '</article>');
   }
   function showDrawerProfile(actor, menu) {
-    if (newsSelection) stopNews();
-    drawerAI = false;
-    drawerHome = false;
-    drawerNews = "";
-    $("logo").setAttribute("aria-expanded", "false");
     var changed = !drawerProfile || profileId(actor) !== profileId(drawerProfile.actor);
-    clearDrawerPlacement();
+    if (changed) resetMapDrawer();
     drawerProfile = { actor: actor, menu: menu };
     if (changed || ownerProfileInfo?.actor!==profileId(actor)) fetchOwnerProfile(actor);
     if ($("sn-sheet").classList.contains("on")) closeSheet();
@@ -2270,36 +2444,21 @@
       paintDrawerContent();
     });
   }
-  async function submitProfileEntry(event) {
-    var form = event.target;
-    if (!form.matches("[data-profile-action]") || !drawerProfile) return;
+  function submitProfileEntry(event) {
+    var form=event.target, actor=drawerProfile?.actor;
+    if (!form.matches('[data-profile-action="post"]') || !actor?.test) return;
     event.preventDefault();
-    var text = form.elements.text.value.trim();
+    var text=form.elements.text.value.trim();
     if (!text) return;
-    var actor = drawerProfile.actor;
-    var entry = { profile: profileId(actor), text: text, created_at: new Date().toISOString() };
-    var saved;
-    if (form.dataset.profileAction === "post" && actor.test) {
-      entry.t = Date.now();
-      try {
-        var posts = JSON.parse(localStorage.getItem("sn:profile-posts") || "[]");
-        localStorage.setItem("sn:profile-posts", JSON.stringify([entry].concat(posts).slice(0, 200)));
-        saved = true;
-      } catch (e) { saved = false; }
-    } else if (form.dataset.profileAction === "message" && checkoutAccount()) {
-      var account = checkoutAccount();
-      var button=form.querySelector("button");
-      if(button.disabled) return;
-      button.disabled=true;
-      var team=form.elements.team.value;
-      var result=await listingAction({kind:"message",team:team||null,vendor:!team && profileIsVendor(actor)?profileId(actor):null,recipient:actor.accountId || actor.id,text:text});
-      button.disabled=false;
-      if(account!==checkoutAccount()) return;
-      if(!result?.ok){form.querySelector('[role="status"]').textContent="Could not deliver. The recipient must have a linked account.";return;}
-      saved = writeAccountRows("profile-messages", account, [entry].concat(loadAccountRows("profile-messages", account)).slice(0, 200));
+    var entry={profile:profileId(actor),text,created_at:new Date().toISOString(),t:Date.now()};
+    try {
+      var posts=JSON.parse(localStorage.getItem("sn:profile-posts") || "[]");
+      localStorage.setItem("sn:profile-posts",JSON.stringify([entry,...posts].slice(0,200)));
+      form.reset();
+      paintDrawerContent();
+    } catch {
+      form.querySelector('[role="status"]').textContent="Could not save post.";
     }
-    if (saved) { form.reset(); paintDrawerContent(); }
-    else form.querySelector('[role="status"]').textContent = "This entry could not be saved.";
   }
   function openActorSheet(a) {
     if (!a) return;
@@ -2329,12 +2488,13 @@
     var level = $("sn-level");
     if (level) {
       level.hidden = tierI !== 3 || !!pendingOffer;
-      level.textContent = regionLevel==="National" ? chosenNation?.[0]+" · choose a city" : regionLevel || "National";
+      if (!municipalityPoint || regionLevel!=="National") level.textContent = regionLevel==="National" ? chosenNation[0]+" · choose a city" : regionLevel || "National";
     }
     if (inBtn) inBtn.textContent = "Zoom in · " + (regionLevel==="International"?"National":regionLevel==="National"?"City":cityOn ? "Streets" : tierI===2?"International":TIERS[tierI + 1].name);
     if (outBtn) {
       outBtn.disabled = tierI === 0;
-      outBtn.textContent = tierI > 0 ? "Zoom out · " + TIERS[tierI - 1].name : "Zoom out";
+      var previous = regionLevel === "National" ? "International" : TIERS[tierI - 1]?.name;
+      outBtn.textContent = previous ? "Zoom out · " + previous : "Zoom out";
     }
   }
 
@@ -2369,8 +2529,9 @@
     return keys.length;
   }
   async function hardReset() {
-    homeStatus = "Updating SpaceNet…";
-    if (drawerHome) paintDrawerContent();
+    if (homeUpdating) return;
+    homeUpdating = true;
+    syncHomeControls();
     try { await clearSpaceNetCache(); } catch (e) {}
     try {
       if (navigator.serviceWorker) {
@@ -2456,11 +2617,11 @@
       if (t.html) openSheet(t.title, t.html);
     }
   }
-  var sound = { enabled: false, news: 65, offers: 65, ambient: 15, helper: 65 };
+  var sound = { enabled: false, master: 100, news: 65, offers: 65, ambient: 15, helper: 65 };
   var audioContext, ambientGain, ambientFilter, ambientBand = "";
   try { Object.assign(sound, JSON.parse(localStorage.getItem("sn:sound")) || {}); } catch (e) {}
   function soundLevel(track) {
-    return sound.enabled ? Math.max(0, Math.min(100, Number(sound[track]) || 0)) / 100 : 0;
+    return sound.enabled ? Math.max(0, Math.min(100, Number(sound[track]) || 0)) * Math.max(0,Math.min(100,Number(sound.master)||0)) / 10000 : 0;
   }
   function syncAmbient() {
     if (!audioContext || !ambientGain) return;
@@ -2498,33 +2659,29 @@
     return audioContext;
   }
   function bindSound() {
-    var button = $("sn-sound"), dialog = $("sn-sound-dialog");
-    var controls = dialog.querySelectorAll("input");
+    var button=$("sn-sound"), slider=$("sn-volume");
     function paint() {
-      button.classList.toggle("on", sound.enabled);
-      button.setAttribute("aria-label", "Sound settings · " + (sound.enabled ? "on" : "off"));
-      controls.forEach(function (input) {
-        if (input.name === "enabled") input.checked = sound.enabled;
-        else input.value = sound[input.name];
-      });
+      var level=sound.enabled ? sound.master : 0;
+      button.classList.toggle("on",level>0);
+      $("sn-volume-value").value=level+"%";
+      slider.value=level;
     }
     paint();
-    button.addEventListener("click", function () { dialog.showModal(); });
-    dialog.addEventListener("input", function (event) {
-      var control = event.target;
-      if (control.name === "enabled") sound.enabled = control.checked;
-      else if (Object.hasOwn(sound, control.name)) sound[control.name] = Number(control.value);
-      try { localStorage.setItem("sn:sound", JSON.stringify(sound)); } catch (e) {}
+    button.onclick=()=>toggleQuickSlider("sn-sound","sn-volume-panel");
+    slider.oninput=function() {
+      sound.master=Number(slider.value);
+      sound.enabled=sound.master>0;
+      try {localStorage.setItem("sn:sound",JSON.stringify(sound));} catch {}
       if (sound.enabled) unlockAudio();
-      if (!soundLevel("helper") && window.speechSynthesis) speechSynthesis.cancel();
-      tappedNewsAudio = false;
+      if (!sound.enabled) window.speechSynthesis?.cancel();
+      tappedNewsAudio=false;
       applyNewsAudio();
       if (soundLevel("news") && newsPlayerReady && !cityOn) newsPlayer.playVideo();
       syncAmbient();
       paint();
-    });
-    document.addEventListener("visibilitychange", syncAmbient);
-    if (sound.enabled) document.addEventListener("pointerdown", unlockAudio, { once: true });
+    };
+    document.addEventListener("visibilitychange",syncAmbient);
+    if (sound.enabled) document.addEventListener("pointerdown",unlockAudio,{once:true});
   }
   function playOfferBeep() {
     var volume = soundLevel("offers");
@@ -2871,21 +3028,59 @@
     if (driverMark && map) try { map.removeLayer(driverMark); } catch (e) {}
     driverMark = null;
   }
-  function placeDriverOnRoute(position) {
+  var orderMapMarks = [];
+  var orderStatusMarks = new Map();
+  var orderRouteId = null;
+  function clearOrderMapMarks() {
+    orderMapMarks.forEach(mark => mark.remove());
+    orderMapMarks = [];
+  }
+  function openOrderPeer(row,peer,label,controls) {
+    var name = peer===row.driver_account ? row.driver_name : peer===row.buyer_account ? row.buyer_name : row.vendor?.name;
+    if (peer && peer !== checkoutAccount()) openWorkspacePeer({peer},name || label,controls);
+    else showDrawerPlacement(label,controls || '<p class="note">'+escHtml(trackingText(row))+'</p>');
+  }
+  function orderPeerButtons(row) {
+    return '<nav class="map-order-peers" aria-label="People on this order">' +
+      [["vendor","Vendor"],["driver","Delivery driver"],["buyer","Customer"]].map(function ([role,label]) {
+        if (!row[role+"_account"] || row[role+"_account"]===checkoutAccount()) return "";
+        return '<button class="sheet-go" data-act="map-order-peer" data-role="'+role+'" data-id="'+escHtml(row.id)+'">'+label+'</button>';
+      }).join("") + '</nav>';
+  }
+  function placeDriverOnRoute(position, row) {
     clearDriverMark();
     if (!map || !position || ![position.lat,position.lng].every(Number.isFinite)) return;
     driverMark = L.circleMarker([position.lat, position.lng], {
-      radius: 9, color: "#4df0ff", fillColor: "#1a3cff", fillOpacity: 0.95, weight: 2
-    }).bindTooltip("DRIVER", { permanent: false, direction: "top" }).addTo(map);
+      radius: 9, color: "#4df0ff", fillColor: "#1a3cff", fillOpacity: 0.95, weight: 2, bubblingMouseEvents:false
+    }).bindTooltip("Delivery driver", { direction: "top" }).addTo(map);
+    if(row?.driver_account) driverMark.on("click", e=> {
+      if (chooseWorkspacePoint(e.latlng)) return;
+      openOrderPeer(row,row.driver_account,"Delivery driver",'<p>'+escHtml(trackingText(row))+'</p>');
+    });
   }
   function drawAcceptedRoute(job) {
     routeFreeZoom=false;
     var from = job && (job.vendor || job.from);
     var to = job && (job.drop || job.to);
-    if (!from || !to || !isFinite(Number(from.lat)) || !isFinite(Number(to.lat))) return;
+    if (!from || !to || ![from.lat,from.lng,to.lat,to.lng].every(n=>Number.isFinite(Number(n)))) return;
     if (!cityOn && typeof openCity === "function") openCity(here || from);
-    drawRoute(from, to, job.driver);
-    placeDriverOnRoute(job.driver);
+    var row = trackedOrders.find(row=>row.id===job.id) || job;
+    drawRoute(from, to, job.driver, row.id);
+    placeDriverOnRoute(job.driver,row);
+    if (row.buyer_account && row.buyer_account!==checkoutAccount()) {
+      orderMapMarks.push(L.circleMarker([to.lat,to.lng],{
+        radius:10,color:"#8ff0bc",fillColor:"#2ba960",fillOpacity:.9,weight:2,bubblingMouseEvents:false
+      }).bindTooltip("Customer · delivery address",{direction:"top"}).addTo(map).on("click",function (event) {
+        if (chooseWorkspacePoint(event.latlng)) return;
+        openOrderPeer(row,row.buyer_account,"Customer",'<p>'+escHtml(trackingText(row))+'</p>');
+      }));
+    }
+    if (!shopMarks.some(mark=>mark.options.vendorId===from.id)) {
+      orderMapMarks.push(L.marker([from.lat,from.lng],{title:from.name || "Vendor",bubblingMouseEvents:false}).addTo(map).on("click",function (event) {
+        if (chooseWorkspacePoint(event.latlng)) return;
+        openVendor({...from,discovered:true});
+      }));
+    }
   }
   function paintActiveOfferCard(job, mode) {
     ensureHopConfirms(job);
@@ -2926,13 +3121,15 @@
     dockTabs = dockTabs.filter(function (t) { return !(t.kind === "offer" && String(t.jobId) === String(jobId)); });
     paintDrawerContent();
     paintOfferHud();
-    clearDriverMark();
-    clearRoute();
+    if (orderRouteId === String(jobId)) {
+      clearDriverMark();
+      clearRoute();
+    }
     setDrawerHeight(collapsedDrawerH());
   }
   function declineOffer(jobId) {
     if (!pendingOffer || String(pendingOffer.id) !== String(jobId)) return;
-    if (pendingOffer.shared) { dispatchRequest("decline",{id:jobId}).then(data=>{if(data.ok) displayDispatch(data);}); return; }
+    if (pendingOffer.shared) { respondToDispatchOffer("decline",jobId); return; }
     var queued = pendingOffer;
     closeOffer(jobId);
     if (queued.test) {
@@ -2943,7 +3140,7 @@
   }
   function acceptOffer(jobId) {
     if (!pendingOffer || String(pendingOffer.id) !== String(jobId)) return;
-    if (pendingOffer.shared) { dispatchRequest("accept",{id:jobId}).then(data=>{if(data.ok) displayDispatch(data);}); return; }
+    if (pendingOffer.shared) { respondToDispatchOffer("accept",jobId); return; }
     clearOfferCountdown();
     if (pendingOffer.test) {
       pendingOffer = null;
@@ -3019,8 +3216,9 @@
   function throwOffer(job) {
     if (!job || !job.vendor || !job.drop || job.fee == null || !Number.isFinite(Number(job.fee))) return;
     if (![job.vendor.lat, job.vendor.lng, job.drop.lat, job.drop.lng].every(Number.isFinite)) return;
-    if ((testOrder && testOrder.accepted) || (pendingOffer && pendingOffer.test)) return;
+    if (!job.shared && ((testOrder && testOrder.accepted) || (pendingOffer && pendingOffer.test))) return;
     if (pendingOffer) closeOffer(pendingOffer.id);
+    resetMapDrawer();
     job = Object.assign({}, job, { id: String(job.id || crypto.randomUUID()) });
     ensureHopConfirms(job);
     offerActiveId = job.id;
@@ -3034,7 +3232,7 @@
     if (!cityOn) openCity(job.vendor);
     paintActiveOfferCard(job, "pending");
     $("sheet").scrollTop = 0;
-    drawRoute(job.vendor, job.drop, job.driver);
+    drawRoute(job.vendor, job.drop, job.driver, job.shared ? job.id : null);
     if (!job.shared) startOfferCountdown(13, function () { declineOffer(job.id); });
   }
   function openOfferDrawer() {
@@ -3074,6 +3272,7 @@
     say("AI support · product bugs only.");
   }
   function openSupport() {
+    if (checkoutAccount()) { workspace.supportDesk(); return; }
     if (supportOn) { setSupport(false); return; }
     setSupport(true);
   }
@@ -3183,7 +3382,7 @@
     var out = [], seen = {};
     list.forEach(function (p) {
       if (!p || !isFinite(p.lat) || !isFinite(p.lng) || !p.name) return;
-      if (here && haversineKm(here, p) > 40) return;
+      if (here && p.src !== "published-catalogue" && haversineKm(here, p) > 40) return;
       var k = p.name.toLowerCase() + ":" + p.lat.toFixed(4) + "," + p.lng.toFixed(4);
       if (seen[k]) return;
       seen[k] = 1;
@@ -3204,9 +3403,12 @@
       name: String(name).slice(0, 80),
       lat: lat,
       lng: lng,
-      kind: row.kind || tags.amenity || tags.shop || "shop",
+      kind: row.kind || row.category || tags.amenity || tags.shop || "shop",
       phone: row.phone || tags.phone || tags["contact:phone"] || "",
       logo: row.logo || row.photo || row.image || "",
+      emoji: row.emoji, email: row.email, hours: row.hours, externalOrdering: row.externalOrdering === true,
+      website: row.website || tags.website || tags["contact:website"] || "",
+      streetAddress: row.streetAddress || (typeof row.address === "string" ? row.address : row.street),
       cover: row.cover, profile: row.profile, peer: row.peer, posts: row.posts,
       quickCheckout:row.shop?.quickCheckout === true, accountId:row.shop?.contactAccount,
       menu: Array.isArray(row.shop?.menu) ? row.shop.menu : Array.isArray(row.menu) ? row.menu : undefined,
@@ -3279,6 +3481,7 @@
     }
   }
   function openSheet(title, html) {
+    closeResourceMonitor();
     var sh = $("sn-sheet"), card = $("sn-sheet-card");
     if (!sh || !card) return;
     card.innerHTML = '<div class="sheet-bar"><b class="sheet-ttl"></b><button type="button" class="sheet-x" data-act="close">HIDE</button></div><div id="sn-sheet-body"></div>';
@@ -3295,7 +3498,8 @@
     if (!map || typeof L === "undefined") return;
     shopMarks.forEach(function (m) { try { map.removeLayer(m); } catch (e) {} });
     shopMarks = [];
-    var list = (shops || []).filter(s => s.discovered).concat(uniqPlaces((shops || []).filter(s => !s.discovered)));
+    var discoveredIds = new Set(discoveredShops.map(shop => shop.id));
+    var list = discoveredShops.concat(uniqPlaces(shops.filter(shop => !discoveredIds.has(shop.id))));
     list.forEach(function (s) {
       if (!isFinite(s.lat) || !isFinite(s.lng)) return;
       var mark = L.marker([s.lat, s.lng], {
@@ -3308,8 +3512,9 @@
         return name;
       }, { direction: "top" });
       mark.on("click", function (e) {
-        if (pickingDestination) { nameDestination(e.latlng); return; }
         if (e && e.originalEvent) L.DomEvent.stop(e.originalEvent);
+        if (chooseWorkspacePoint(e.latlng)) return;
+        if (pickingDestination) { nameDestination(e.latlng); return; }
         openVendor(s);
       });
       mark.addTo(map);
@@ -3321,7 +3526,7 @@
   }
   function showFound() {
     if (!shops.length) { say("No real pin for that hunt. Try another name near GPS."); return; }
-    var seat = here || shops[0];
+    var seat = shops[0].src === "published-catalogue" ? shops[0] : here || shops[0];
     if (seat) openCity(seat);
     paintShopsOnMap();
     var html = shops.map(function (s, i) {
@@ -3344,15 +3549,16 @@
     return fetch(url, opts || {}).then(function (r) { return r.json().catch(function () { return null; }); }).catch(function () { return null; });
   }
   function huntApi(q) {
-    if (!here) return Promise.resolve([]);
-    var url = "/api/find?q=" + encodeURIComponent(q) + "&lat=" + here.lat.toFixed(4) + "&lng=" + here.lng.toFixed(4);
+    var url = "/api/find?q=" + encodeURIComponent(q);
+    if (here) url += "&lat=" + here.lat.toFixed(4) + "&lng=" + here.lng.toFixed(4);
+    else url += "&op=vendor-catalogue";
     return fetchJson(url).then(function (j) {
-      return ((j && j.places) || []).map(function (p) { p.src = "find"; return asPlace(p); }).filter(Boolean);
+      return ((j && j.places) || []).map(function (p) { return asPlace({...p,src:p.src || "find"}); }).filter(Boolean);
     });
   }
   function suggestLocal(q) {
     q = String(q || "").trim().toLowerCase();
-    var pool = loadActors().concat(shops || []);
+    var pool = loadActors().concat(discoveredShops,shops);
     if (!q) return pool.slice(0, 8);
     return pool.filter(function (s) {
       return s && String(s.name || "").toLowerCase().indexOf(q) >= 0;
@@ -3387,7 +3593,12 @@
         showFound();
       });
     };
-    if (!here) locate(function (pt) { land(pt, false); go(); });
+    if (!here) huntApi(q).then(function (rows) {
+      if (rows.length) {
+        shops = uniqPlaces(rows);
+        showFound();
+      } else locate(function (pt) { land(pt, false); go(); });
+    });
     else go();
   }
   function pullListings() {
@@ -3413,6 +3624,9 @@
   }
   function vendorMenu(s) {
     var base = s && Array.isArray(s.menu) ? s.menu : [];
+    var published = base.filter(item=>!item.sample);
+    if (published.length) base=published;
+    else if (s?.discovered && usesTestCheckout(s)) base=suggestedVendorMenu(s);
     return base.map(function (m, i) {
       return {
         i: i,
@@ -3428,6 +3642,35 @@
       };
     });
   }
+  function suggestedVendorMenu(shop) {
+    var name=String(shop.name || "").normalize("NFD").replace(/\p{M}/gu,"").toLowerCase();
+    var kind=[shop.kind,shop.category,shop.cuisine].join(" ").toLowerCase();
+    var choices=[
+      [ /souvlak|gyros?|gyro|kebab|ψησταρ|σουβλακ|γυρο|κεμπαπ/, [["Gyros pita",5.5],["Chicken souvlaki",3.5],["Greek salad",6]] ],
+      [ /pizz|πιτσ/, [["Margherita pizza",9],["Mushroom pizza",11],["Garlic bread",4]] ],
+      [ /coffee|café|cafe|espresso|καφε/, [["Espresso",2.5],["Freddo cappuccino",3.5],["Croissant",3]] ],
+      [ /bakery|bread|αρτοποι|φουρν/, [["Sesame koulouri",1.5],["Cheese pie",3],["Sourdough loaf",4.5]] ],
+      [ /ice cream|gelato|παγωτ/, [["Vanilla gelato",3],["Chocolate gelato",3],["Fruit sorbet",3.5]] ],
+      [ /tavern|taverna|greek|ταβερν|μεζε/, [["Greek salad",6],["Grilled chicken",10],["Tzatziki and pita",4]] ],
+      [ /fast.food|burger|μπεργκερ/, [["Chicken wrap",6],["Cheeseburger",7],["Fries",3]] ],
+      [ /restaurant|food|dining|εστιατορ/, [["Mixed salad",6],["Grilled chicken plate",11],["Pasta with tomato",9]] ],
+      [ /bar|pub|taproom/, [["Soft drink",3],["Bottled water",2],["Mixed nuts",4]] ],
+      [ /supermarket|grocery|convenience|market/, [["Milk",2],["Bread",2],["Bottled water",1.5]] ],
+      [ /jewel|silver|gold|κοσμημ/, [["Silver pendant",18],["Silver earrings",20],["Beaded bracelet",8]] ],
+      [ /gift|souvenir|τουριστ/, [["Rhodes postcard",2],["Souvenir magnet",4],["Local keepsake",8]] ],
+      [ /clothes|fashion|boutique/, [["Cotton T-shirt",12],["Scarf",9],["Cap",10]] ],
+      [ /pharmacy|φαρμακ/, [["Plasters",3],["Sunscreen",10],["Hand sanitiser",4]] ],
+      [ /cosmetics|beauty/, [["Hand cream",5],["Lip balm",3],["Cleansing gel",7]] ],
+      [ /book|bookshop/, [["Paperback",12],["Travel guide",14],["Notebook",5]] ],
+      [ /laundry|dry.clean/, [["Wash and fold",10],["Shirt pressing",4],["Dry-cleaning enquiry",0]] ],
+      [ /optician|eyewear/, [["Glasses case",5],["Lens cloth",3],["Eye test enquiry",0]] ],
+      [ /electronics|computer|it services/, [["USB cable",8],["Wall charger",12],["Power adapter",15]] ],
+      [ /hotel|hostel|guest house/, [["Breakfast enquiry",0],["Room availability enquiry",0],["Airport transfer enquiry",0]] ]
+    ];
+    var match=choices.find(row=>row[0].test(name)) || choices.find(row=>row[0].test(kind));
+    var items=match ? match[1] : [["Ask about products",0],["Check availability",0],["Request a quote",0]];
+    return items.map(([label,price])=>({name:label,price,sample:true,note:price?"Suggested for test checkout":"Ask the vendor for details"}));
+  }
   function cartQty(i) { return Math.max(0, Number((cart.items && cart.items[i]) || 0) | 0); }
   function cartSubtotal() {
     if (!vendor) return 0;
@@ -3441,14 +3684,18 @@
     return Math.round((basis + cartFee(basis)) * 100) / 100;
   }
   function openVendor(s) {
-    if (!vendor || profileId(s) !== profileId(vendor)) cart = { items: {}, comment: "" };
+    if (!vendor || profileId(s) !== profileId(vendor)) {
+      var draft=recoveryRead("cart",checkoutAccount());
+      cart = draft?.vendor?.id===s.id && Date.now()-draft.updated<=86400000 ? draft.cart : { items: {}, comment: "" };
+    }
     vendor = s;
-    if (s.test || s.quickCheckout) { renderVendorShop(); return; }
+    if (s.test || s.quickCheckout || s.externalOrdering) { renderVendorShop(); return; }
     if (map && isFinite(s.lat)) map.setView([s.lat, s.lng], 17);
     renderVendorShop();
     if (s.discovered || !s.registered && !s.menu?.length) fetchJson("/api/vendor-menu?vendor=" + encodeURIComponent(profileId(s)),{headers:authToken()?{Authorization:"Bearer "+authToken()}:{}}).then(function (data) {
       if (!data || !data.registered || vendor !== s || !drawerProfile || drawerProfile.actor !== s) return;
-      if (Object.keys(cart.items).length && JSON.stringify(s.menu) !== JSON.stringify(data.items)) {
+      var items = Array.isArray(data.items) && (data.items.some(item=>!item.sample) || !s.menu?.length) ? data.items : s.menu;
+      if (Object.keys(cart.items).length && JSON.stringify(s.menu) !== JSON.stringify(items)) {
         cart.items = {};
         say("The vendor menu has loaded. Add items from the updated menu.");
       }
@@ -3459,10 +3706,10 @@
       s.email = data.email || s.email;
       s.phone = data.phone || s.phone;
       s.website = data.website || s.website;
-      s.streetAddress = [data.address?.street,data.address?.housenumber,data.address?.city].filter(Boolean).join(" ");
-      s.hours = data.hours;
+      s.streetAddress = data.streetAddress || [data.address?.street,data.address?.housenumber,data.address?.city].filter(Boolean).join(" ") || s.streetAddress;
+      s.hours = data.hours || s.hours;
       s.registered = true;
-      s.menu = data.items;
+      s.menu = items;
       renderVendorShop();
     });
     var ds = s && (s.vendor_type === "delivery_services" || s.kind === "delivery_services");
@@ -3472,7 +3719,7 @@
     return '<button type="button" class="sheet-go" data-act="remove-test-pin" data-id="' + escHtml(pin.id) + '">Remove pin</button>';
   }
   function itemAvailable(item) {
-    if (!item || item.stock === "out" || item.quantity === 0 || item.price <= 0 || item.expires && Date.now()>=item.expires) return false;
+    if (!item || item.stock === "out" || item.quantity === 0 || (item.price <= 0 && !vendor?.externalOrdering) || item.expires && Date.now()>=item.expires) return false;
     if (item.days && !item.days.includes(new Date().getDay())) return false;
     if (!item.from || !item.until || item.from === item.until) return true;
     var now = new Date();
@@ -3481,13 +3728,13 @@
       ? clock >= item.from && clock < item.until
       : clock >= item.from || clock < item.until;
   }
-  async function menuPhoto(file) {
+  async function menuPhoto(file, size) {
     if (!file || !file.size) return "";
     if (!file.type.startsWith("image/") || file.size > 12 * 1024 * 1024) throw new Error("Choose an image under 12 MB.");
     var image;
     try {
       image = await createImageBitmap(file);
-      var scale = Math.min(1, 400 / Math.max(image.width, image.height));
+      var scale = Math.min(1, (size || 400) / Math.max(image.width, image.height));
       var preview = document.createElement("canvas");
       preview.width = Math.max(1, Math.round(image.width * scale));
       preview.height = Math.max(1, Math.round(image.height * scale));
@@ -3750,20 +3997,75 @@
     if (label) label.textContent = testCreditToken === authToken() && testCredit != null
       ? "Test credit: " + testCoinText(testCredit) : "Test credit unavailable";
   }
-  function testOrderKey(payload) {
-    var json = JSON.stringify(payload), token = authToken();
-    var key = "sn:test-submit";
-    var user = window.SNAuth && SNAuth.user && SNAuth.user();
-    var account = user && (user.id || user.email);
+  function recoveryRead(key, account) {
+    try {return JSON.parse(localStorage.getItem("sn:recovery:"+account+":"+key) || "null");}
+    catch {return null;}
+  }
+  function recoveryWrite(key, account, data) {
+    if (!account) return;
+    var address="sn:recovery:"+account+":"+key;
     try {
-      var previous = JSON.parse(sessionStorage.getItem(key) || "null");
-      if (account && previous && previous.account === account && previous.json === json) return previous.id;
-    } catch (e) {}
-    var id = crypto.randomUUID();
-    if (token && account) {
-      try { sessionStorage.setItem(key, JSON.stringify({ account: account, json: json, id: id })); } catch (e) {}
+      if (data==null) localStorage.removeItem(address);
+      else localStorage.setItem(address,JSON.stringify(data));
+    } catch {}
+  }
+  function saveCheckoutDraft() {
+    var me=checkoutAccount();
+    if (!me || !vendor) return;
+    var note=$("sn-order-comment");
+    if (note) cart.comment=note.value;
+    if (Object.values(cart.items).some(Boolean)) recoveryWrite("cart",me,{
+      vendor,cart,pin:pickedCheckoutAddress?.account===me?pickedCheckoutAddress:null,updated:Date.now()
+    });
+    else if (recoveryRead("cart",me)?.vendor?.id===vendor.id) recoveryWrite("cart",me,null);
+  }
+  var recoveredAccount="", restoredOrderAccount="";
+  function recoverCheckoutDraft() {
+    var me=checkoutAccount();
+    if (!me || recoveredAccount===me) return;
+    recoveredAccount=me;
+    var draft=recoveryRead("cart",me);
+    if (!draft?.vendor || !draft.cart?.items || Date.now()-draft.updated>86400000 ||
+        (recoveryRead("create",me) || recoveryRead("vendor-order",me)) || $("sn-sheet").classList.contains("on") ||
+        new URLSearchParams(location.search).has("listing") || new URLSearchParams(location.search).has("paypal")) return;
+    var saved=draft.vendor.test?loadTestPins().find(pin=>pin.id===draft.vendor.id):draft.vendor;
+    if (!saved) return;
+    if (draft.pin?.account===me) pickedCheckoutAddress=draft.pin;
+    vendor=saved;
+    cart=draft.cart;
+    if (cartSubtotal()>0 || saved.externalOrdering) {
+      resumeCheckout();
+      say("Restored your checkout draft.");
     }
-    return id;
+  }
+  function sameSubmission(a,b) {
+    return JSON.stringify(a?.orders)===JSON.stringify(b?.orders);
+  }
+  function makeDeliverySubmission(payloads) {
+    var me=checkoutAccount(), last=recoveryRead("create",me);
+    if (last && JSON.stringify(last.orders.map(order=>order.payload))===JSON.stringify(payloads)) return last;
+    if (last) return null;
+    return {submitted:Date.now(), orders:payloads.map(payload=>({order_id:crypto.randomUUID(),payload}))};
+  }
+  var dispatchRecoveryAt=0;
+  async function recoverSubmittedDelivery(me) {
+    var saved=recoveryRead("create",me);
+    if (!saved?.orders?.length || Date.now()<dispatchRecoveryAt || testSubmitting) return;
+    if (Date.now()-saved.submitted>86400000) {
+      recoveryWrite("create",me,null);
+      orderGuidance("An earlier delivery needs review. Check Orders before submitting it again.");
+      return;
+    }
+    dispatchRecoveryAt=Date.now()+12000;
+    var data=await dispatchRequest("create",{orders:saved.orders,driver_position:driverAvailable()?driverPosition():null});
+    if (me!==checkoutAccount() || !data.ok) return;
+    if (sameSubmission(saved,recoveryRead("create",me))) {
+      recoveryWrite("create",me,null);
+      var draft=recoveryRead("cart",me);
+      if (draft?.vendor?.id===saved.orders[0].payload.vendor.id) recoveryWrite("cart",me,null);
+    }
+    orderGuidance("Resumed your delivery request.");
+    await displayDispatch(data);
   }
   var pickingDestination = false;
   var destinationDrawerHeight = 0;
@@ -3773,8 +4075,23 @@
   }
   function resumeCheckout() {
     if (!vendor) return;
-    if (usesTestCheckout(vendor)) openTestCheckout();
+    saveCheckoutDraft();
+    if (vendor.externalOrdering) openVendorOrderRequest();
+    else if (usesTestCheckout(vendor)) openTestCheckout();
     else openOrderScreen();
+  }
+  function openVendorOrderRequest() {
+    var items=vendorMenu(vendor).filter(item=>cartQty(item.i)>0);
+    if (!items.length) return;
+    var lines=items.map(item=>cartQty(item.i)+" × "+item.name);
+    var draft="mailto:"+vendor.email+"?subject="+encodeURIComponent("Order request for "+vendor.name)+"&body="+
+      encodeURIComponent("Hello, please confirm availability and pricing for:\n\n"+lines.join("\n"));
+    openSheet("Place order",
+      '<ul>'+lines.map(line=>'<li>'+escHtml(line)+'</li>').join('')+'</ul>'+
+      '<p class="note">The vendor confirms price, availability and delivery.</p>'+
+      (vendor.email ? '<a class="sheet-go primary" href="'+escHtml(draft)+'">Email order request</a>' : '')+
+      (vendor.phone ? '<a class="sheet-go" href="tel:'+escHtml(vendor.phone.replace(/[^+\d]/g,""))+'">Call to order</a>' : '')+
+      '<a class="sheet-go" href="'+escHtml(vendor.website)+'" target="_blank" rel="noopener">Continue on vendor website</a>');
   }
   function requireCheckoutSignIn() {
     if (checkoutAccount()) return true;
@@ -3852,6 +4169,7 @@
         catch {orderGuidance("This browser could not save the address.");}
       };
       markDelivery(chosen);
+      saveCheckoutDraft();
       update();
     };
     if(pin) select.value=pin.id;
@@ -3911,7 +4229,7 @@
     resumeCheckout();
   }
   function usesTestCheckout(shop) {
-    return !!shop && (shop.test || shop.quickCheckout || shop.discovered && !shop.claimed && !shop.verified);
+    return !!shop && !shop.externalOrdering && (shop.test || shop.quickCheckout || shop.discovered && !shop.claimed && !shop.verified);
   }
   function openTestCheckout() {
     if (!usesTestCheckout(vendor) || !cartSubtotal()) return;
@@ -3966,17 +4284,22 @@
           delivery_cents: Math.round(entry.quote.driver * 100)
         };
       });
-      var key = testOrderKey(payloads);
-      var orders = payloads.map(function (payload, i) {
-        return { order_id: i ? key.slice(0, -1) + ((parseInt(key.slice(-1), 16) + i) % 16).toString(16) : key, payload: payload };
-      });
+      var account=checkoutAccount(), submission=makeDeliverySubmission(payloads);
+      if (!submission) {
+        alert.textContent="A previous delivery request is being recovered. Check Orders before placing a new one.";
+        return;
+      }
+      var orders=submission.orders;
+      saveCheckoutDraft();
+      recoveryWrite("create",account,submission);
       button.disabled = true;
-      $("sn-checkout-client").disabled = true;
+      var addressFields = form.querySelector("fieldset");
+      addressFields.disabled = true;
       testSubmitting = true;
       alert.textContent = "Sending your delivery request…";
       var result = await dispatchRequest("create",{orders:orders,driver_position:driverAvailable()?driverPosition():null});
       button.disabled = false;
-      form.querySelector("fieldset").disabled = false;
+      addressFields.disabled = false;
       testSubmitting = false;
       if (!result.ok) {
         alert.textContent = result.error === "insufficient_test_credit" ? "Not enough test credit for this order." :
@@ -3986,8 +4309,15 @@
           "The order service did not confirm this order. Your cart is saved for retry.";
         return;
       }
-      try { sessionStorage.removeItem("sn:test-submit"); } catch (err) {}
-      if (form.isConnected && vendor === shop) cart.items = {};
+      if (sameSubmission(submission,recoveryRead("create",account))) {
+        recoveryWrite("create",account,null);
+        recoveryWrite("cart",account,null);
+      }
+      if (!form.isConnected || vendor !== shop) {
+        await displayDispatch(result);
+        return;
+      }
+      cart.items = {};
       closeSheet();
       if (!result.assignment) {
         var pending = (result.checkout || []).filter(row=>orders.some(order=>order.order_id===row.id));
@@ -4010,6 +4340,10 @@
     order.note = order.item + " · " + driver.name + " → " + order.drop.name;
     throwOffer(order);
   }
+  function offerTypeSelect(current) {
+    return '<label>Offer type<select class="field" name="offer_type">'+Object.entries({goods:"Goods",service:"Service",support:"Support work",other:"Other"}).map(([key,label])=>
+      '<option value="'+key+'"'+(current===key?" selected":"")+'>'+label+'</option>').join("")+'</select></label>';
+  }
   function menuQuantity(item, available) {
     var qty = cartQty(item.i);
     return '<div class="profile-item-qty">' +
@@ -4027,14 +4361,15 @@
     if (vendor.discovered) controls += '<button class="sheet-go" data-act="invite-listing">✉️ Invite vendor</button> ' +
       '<button class="sheet-go" data-act="claim-listing">Request ownership review</button> ' +
       '<button class="sheet-go" data-act="suggest-item">Suggest menu item</button>';
+    if (!vendor.test && !vendor.quickCheckout) controls += '<button class="sheet-go" data-act="correct-map-listing">Correct map listing</button>';
     if (vendor.canEdit && vendor.editorAccount===checkoutAccount()) controls += '<button class="sheet-go" data-act="editor-add-item">Add menu item</button>';
     var rows = vendorMenu(vendor).map(function (item) {
       var photo = profileImage(item.photo);
       var category = (item.name+" "+(item.category || "")).toLowerCase();
       var sample = /pizza|margherita/.test(category)?"pizza":/coffee|espresso|latte|cappuccino/.test(category)?"coffee":/beer|lager|ale\b/.test(category)?"beer":"";
-      var thumbnail = photo || "/js/spacenet/assets/products/"+(sample || "pizza")+".webp";
+      var thumbnail = photo || ((item.sample || vendor.test) && sample ? "/js/spacenet/assets/products/"+sample+".webp" : "");
       var available = itemAvailable(item);
-      var details = [item.price + " AV€", item.hours, item.category, item.weight_g && item.weight_g+" g", item.temperature_c!=null ? item.temperature_c+" °C" : "", item.expires ? (item.expires<=Date.now()?"Spoiled":"Deliver by "+new Date(item.expires).toLocaleString()) : "",
+      var details = [vendor.externalOrdering || !item.price ? "Price from vendor" : item.price + (item.sample ? " test AV€" : " AV€"), vendor.externalOrdering || item.sample ? "" : item.hours, item.category, item.weight_g && item.weight_g+" g", item.temperature_c!=null ? item.temperature_c+" °C" : "", item.expires ? (item.expires<=Date.now()?"Spoiled":"Deliver by "+new Date(item.expires).toLocaleString()) : "",
         item.limited ? item.quantity + " in stock" : "", available ? "" : "Unavailable"].filter(Boolean);
       return '<article class="test-item profile-menu-item">' +
         (thumbnail ? '<img width="58" height="58" src="' + escHtml(thumbnail) + '" title="'+(photo?'Vendor photo':'Sample product photo')+'" alt="'+(photo?'':'Sample image')+'" loading="lazy">' : '<span class="item-placeholder" aria-label="Item image unavailable">📦</span>') +
@@ -4044,6 +4379,7 @@
         (vendor.canEdit && vendor.editorAccount===checkoutAccount() && vendor.menuStored && !item.sample ? '<button class="sheet-go" data-act="editor-edit-item" data-i="'+item.i+'">Edit</button>' : '') +
         '</div>' + menuQuantity(item, available) + '</article>';
     }).join("");
+    if (vendorMenu(vendor).some(item=>item.sample)) controls+='<p class="note">Suggested items · vendor availability and prices are unconfirmed.</p>';
     showDrawerProfile(vendor, controls + (rows || '<p class="note">No menu items yet.</p>'));
   }
   function openOrderScreen() {
@@ -4077,8 +4413,59 @@
   }
 
   var dispatchBusy = false, dispatchPickup = "", dispatchView = "", dispatchAccount = "";
+  var dispatchQueue = Promise.resolve(), dispatchRevision = 0, renderedDispatch = 0, settlingDispatch = new Set();
   function dispatchRequest(action, details) {
-    return testCheckoutRequest({action:action, details:details || {}});
+    var request = {action:action, details:details || {}};
+    if (action === "order_hold") return testCheckoutRequest(request);
+    var account = checkoutAccount();
+    var result = dispatchQueue.then(async function () {
+      if (!account || account !== checkoutAccount()) return {error:"auth_changed"};
+      var data = await testCheckoutRequest(request);
+      return {...data, dispatchRevision:++dispatchRevision};
+    });
+    dispatchQueue = result.catch(function () {});
+    return result;
+  }
+  async function respondToDispatchOffer(action,id) {
+    var result = await submitDeliveryTransition(action,{id:id});
+    if (result.ok) await displayDispatch(result);
+    else if (result.error !== "auth_changed" && pendingOffer?.id === id) {
+      orderGuidance(result.error === "assignment_changed" ? "This offer is no longer available." : "Could not respond to the offer. Checking its status.");
+      refreshDispatch();
+    }
+  }
+  async function submitDeliveryTransition(action,details) {
+    if (!["accept","decline","collect","complete","pickup"].includes(action)) return dispatchRequest(action,details);
+    var account=checkoutAccount(), key=action+":"+details.id;
+    var pending=recoveryRead("transitions",account) || {};
+    pending[key] ||= {action,details,submitted:Date.now()};
+    recoveryWrite("transitions",account,pending);
+    var result=await dispatchRequest(action,details);
+    if (result.ok || result.error==="assignment_changed" || result.error==="picked_up_required") {
+      pending=recoveryRead("transitions",account) || {};
+      delete pending[key];
+      recoveryWrite("transitions",account,Object.keys(pending).length?pending:null);
+    }
+    return result;
+  }
+  var transitionRecoveryAt=0;
+  async function recoverDeliveryTransitions(account) {
+    if (Date.now()<transitionRecoveryAt) return;
+    var pending=recoveryRead("transitions",account);
+    if (!pending || !Object.keys(pending).length) return;
+    transitionRecoveryAt=Date.now()+12000;
+    for (var [key,entry] of Object.entries(pending)) {
+      if (account!==checkoutAccount()) return;
+      var limit=["accept","decline"].includes(entry.action)?180000:86400000;
+      if (Date.now()-entry.submitted>limit) {
+        var current=recoveryRead("transitions",account) || {};
+        delete current[key];
+        recoveryWrite("transitions",account,Object.keys(current).length?current:null);
+        continue;
+      }
+      var result=await submitDeliveryTransition(entry.action,entry.details);
+      if (account===checkoutAccount() && result.ok) await displayDispatch(result);
+    }
   }
   var selectedDriverPin = null;
   function driverPosition() {
@@ -4092,25 +4479,38 @@
   function driverAvailable() {
     return !!(offersArmed() && checkoutAccount() && window.SNAuth?.activeRoles().driver);
   }
-  var nextDispatchPoll=0, dispatchDelay=0;
+  var nextDispatchPoll=0, dispatchDelay=0, announcedDriverAccount="";
   async function refreshDispatch() {
     if (holdAccount !== checkoutAccount()) clearHoldRoutes();
-    if (!checkoutAccount()) { $("sn-pending-orders").hidden=true; return; }
+    if (!checkoutAccount()) { paintDispatchOrders(); return; }
     if (dispatchBusy || Date.now()<nextDispatchPoll) return;
     dispatchBusy = true;
     try {
-      if (driverAvailable() && !driverPosition()) ensureDriverGps();
       var account = checkoutAccount();
-      if (dispatchAccount !== account) { dispatchPickup = ""; dispatchView = ""; dispatchAccount = account; }
+      if (driverAvailable() && selectedDriverPin?.accountId !== account) ensureDriverGps();
+      var changedAccount=dispatchAccount!==account;
+      if (changedAccount) {
+        dispatchPickup="";dispatchView="";dispatchAccount=account;dispatchRecoveryAt=0;transitionRecoveryAt=0;
+        selectedDriverPin=recoveryRead("driver-pin",account);
+      }
+      await recoverSubmittedDelivery(account);
+      await recoverDeliveryTransitions(account);
+      await recoverVendorOrder(account);
+      if (account!==checkoutAccount()) return;
       var position = driverPosition();
       var active = driverAvailable() && !!position;
-      var data = await dispatchRequest("presence",{active:active,lat:(position || here)?.lat,lng:(position || here)?.lng});
+      var data = active || announcedDriverAccount === account || changedAccount && !offersArmed() && SNAuth.activeRoles().driver
+        ? await dispatchRequest("presence",{active:active,lat:position?.lat,lng:position?.lng})
+        : await dispatchRequest("poll",{});
+      if (data.ok && account === checkoutAccount()) announcedDriverAccount = active ? account : "";
       dispatchDelay=data.ok?0:Math.min(30000,Math.max(4000,dispatchDelay*2));
       nextDispatchPoll=Date.now()+dispatchDelay;
+      dispatchConnectionFailed=!data.ok;
       if (data.ok && account === checkoutAccount()) await displayDispatch(data);
+      else if (account===checkoutAccount()) paintDispatchOrders();
     } finally { dispatchBusy = false; }
   }
-  var trackedOrders=[], trackingAccount="";
+  var trackedOrders=[], trackingAccount="", dispatchMessage="", dispatchConnectionFailed=false;
   function trackingText(row) {
     var states={waiting:"Waiting for a driver",offered:"Offer sent to a driver",accepted:"Driver accepted",paid:"Driver assigned · checkout confirmed",done:"Delivery completed",pickup:"Pickup available",collected_order:"Vendor pickup confirmed",payment_failed:"Payment failed"};
     var text=states[row.state] || row.state;
@@ -4126,20 +4526,110 @@
     return trackedOrders.filter(row=>!vendorId || row.vendor.id===vendorId).map(row=>
       '<button class="sheet-go tracking-order" data-act="track-order" data-id="'+escHtml(row.id)+'">'+escHtml(row.vendor.name)+' · '+escHtml(trackingText(row))+'</button>').join("");
   }
-  function openTrackedOrder(id) {
-    if(trackingAccount!==checkoutAccount()) return;
-    var row=trackedOrders.find(order=>order.id===id);
-    if(!row) return;
-    showDrawerPlacement(row.vendor.name,'<p role="status" id="tracking-details">'+escHtml(trackingText(row))+'</p>');
+  function activeDelivery(row) {
+    return ["waiting","offered","accepted","paid","pickup"].includes(row.state);
+  }
+  function paintOrderMapPins() {
+    if (!map) return;
+    var rows = trackingAccount && trackingAccount===checkoutAccount() ? trackedOrders.filter(activeDelivery) : [];
+    var vendors = new Map();
+    rows.forEach(function (row) {
+      if (!row.vendor?.id || ![row.vendor.lat,row.vendor.lng].every(Number.isFinite)) return;
+      if (!vendors.has(row.vendor.id)) vendors.set(row.vendor.id,[]);
+      vendors.get(row.vendor.id).push(row);
+    });
+    for (var [ref,mark] of orderStatusMarks) {
+      if (!vendors.has(ref)) { mark.remove(); orderStatusMarks.delete(ref); }
+    }
+    for (var [ref,orders] of vendors) {
+      var point = orders[0].vendor;
+      var description = orders.length + (orders.length===1 ? " delivery order · " : " delivery orders · ") + point.name;
+      var current = orderStatusMarks.get(ref);
+      var icon = L.divIcon({className:"sn-map-order-pin",html:""+orders.length,iconSize:[22,22],iconAnchor:[-14,26]});
+      if (current) {
+        if (current.__count!==orders.length) current.setIcon(icon);
+        current.__count=orders.length;
+        if (!current.getLatLng().equals([point.lat,point.lng])) current.setLatLng([point.lat,point.lng]);
+        continue;
+      }
+      var orderMark = L.marker([point.lat,point.lng],{title:description,alt:description,icon,zIndexOffset:500,bubblingMouseEvents:false}).addTo(map);
+      orderMark.__count=orders.length;
+      orderMark.on("click",function (vendorRef,event) {
+        if (chooseWorkspacePoint(event.latlng)) return;
+        var active = trackedOrders.filter(row=>row.vendor?.id===vendorRef && activeDelivery(row));
+        if (active.length===1) openTrackedOrder(active[0].id);
+        else if (active.length) showDrawerPlacement(active[0].vendor.name,trackingMarkup(vendorRef));
+      }.bind(null,ref));
+      orderStatusMarks.set(ref,orderMark);
+    }
+  }
+  function paintDispatchOrders() {
+    var account=checkoutAccount(), orders=trackingAccount===account ? trackedOrders.filter(activeDelivery) : [];
+    var button=$("sn-pending-orders");
+    button.hidden=!account;
+    button.textContent=orders.length ? "Orders · "+orders.length : "Orders";
+    paintOrderMapPins();
+    var list=$("dispatch-order-list");
+    if (!list) return;
+    var html='<p class="note" role="status">'+escHtml(dispatchConnectionFailed ? "Delivery connection unavailable. Reconnecting…" : dispatchMessage || (driverAvailable()
+      ? driverPosition() ? "Driver online · waiting for delivery offers." : "Allow GPS or choose a driver pin."
+      : "Enable the delivery driver role and turn Power on to receive offers."))+'</p>'+
+      (trackingMarkup() || '<p class="note">No delivery orders yet.</p>');
+    if(list.__snHTML!==html){list.__snHTML=html;list.innerHTML=html;}
+  }
+  function openDispatchOrders() {
+    showDrawerPlacement("Delivery orders", '<div id="dispatch-order-list"></div>'+driverLocationControls()+
+      (!SNAuth.activeRoles().driver ? '<button class="sheet-go" data-act="enable-delivery">Enable delivery driver</button>' : ''));
+    paintDispatchOrders();
+  }
+  function trackingActions(row) {
+    return row.mine && ["waiting","pickup"].includes(row.state)
+      ? '<button class="sheet-go" data-act="dispatch-pickup" data-id="'+escHtml(row.id)+'">Choose pickup</button>'+
+        (row.state==="pickup" ? '<button class="sheet-go primary" data-act="dispatch-retry_delivery" data-id="'+escHtml(row.id)+'">Find a driver again</button>' : "")
+      : "";
+  }
+  var inspectedOrder = null;
+  function openTrackedOrder(id, outsideView, fromMap) {
+    if (!outsideView && trackingAccount!==checkoutAccount()) return;
+    var row=outsideView || trackedOrders.find(order=>order.id===id) || (inspectedOrder?.id===id ? inspectedOrder : null);
+    if(!row) {
+      if (id===offerActiveId) { resetMapDrawer(); hiddenOfferId=null; paintDrawerContent(); openOfferDrawer(); }
+      return;
+    }
+    inspectedOrder = row;
+    recoveryWrite("route",checkoutAccount(),{id:row.id});
+    if (row.drop && orderRouteId!==row.id && !fromMap) drawAcceptedRoute(row);
+    showDrawerPlacement(row.vendor.name,'<p role="status" id="tracking-details">'+escHtml(trackingText(row))+'</p><div id="tracking-actions">'+trackingActions(row)+'</div>' +
+      orderPeerButtons(row));
     $("tracking-details").dataset.id=id;
-    drawAcceptedRoute(row);
+    if (offerActiveId===row.id) { hiddenOfferId=null; paintDrawerContent(); }
   }
   async function displayDispatch(data) {
-    if(Array.isArray(data.tracking)) {
-      trackedOrders=data.tracking;
+    if (data.dispatchRevision < renderedDispatch) return;
+    renderedDispatch = data.dispatchRevision;
+    if(Array.isArray(data.tracking) || Array.isArray(data.checkout)) {
+      trackedOrders=Array.isArray(data.tracking) ? data.tracking : data.checkout.map(row=>({...row,mine:true}));
       trackingAccount=checkoutAccount();
+      if (restoredOrderAccount!==trackingAccount) {
+        restoredOrderAccount=trackingAccount;
+        var previous=recoveryRead("route",trackingAccount);
+        var restored=trackedOrders.find(row=>row.id===previous?.id && activeDelivery(row));
+        if (restored && !data.assignment && !$("sn-sheet").classList.contains("on") && !drawerHome && !drawerProfile && !drawerPlacement) {
+          openTrackedOrder(restored.id);
+        }
+      }
       var detail=$("tracking-details"), row=detail && trackedOrders.find(o=>o.id===detail.dataset.id);
-      if(row) {detail.textContent=trackingText(row);placeDriverOnRoute(row.driver);}
+      if(row) {
+        detail.textContent=trackingText(row);
+        var actions=$("tracking-actions"), html=trackingActions(row);
+        if(actions.__snHTML!==html){actions.__snHTML=html;actions.innerHTML=html;}
+      }
+      var routeOrder=trackedOrders.find(order=>order.id===orderRouteId);
+      if (routeOrder) {
+        if (driverMark && routeOrder.driver) driverMark.setLatLng([routeOrder.driver.lat,routeOrder.driver.lng]);
+        else if (routeOrder.driver || driverMark) placeDriverOnRoute(routeOrder.driver,routeOrder);
+      }
+      shopMarks.concat(actorMarks).forEach(paintNoticePin);
       if(drawerProfile && !offerActiveId && !drawerPlacement && !drawerAI && !drawerHome && !drawerNews) paintDrawerCart(drawerProfile);
       for(var order of trackedOrders) {
         if(!order.mine || order.state!=="paid" || !order.picked_up_at || !order.driver) continue;
@@ -4152,23 +4642,32 @@
         }
       }
     }
-    var ordersButton = $("sn-pending-orders");
-    ordersButton.hidden = !data.pending_count;
-    ordersButton.textContent = "Orders · " + (data.pending_count || 0);
+    var active = trackedOrders.find(row=>row.mine && activeDelivery(row));
+    var nextMessage = active ? active.vendor.name+" · "+(active.state==="waiting" ? waitingGuidance() : trackingText(active)) : "";
+    if (nextMessage !== dispatchMessage && nextMessage && !data.assignment) orderGuidance(nextMessage);
+    dispatchMessage=nextMessage;
+    paintDispatchOrders();
     var assignment = data.assignment;
     var waiting = (data.checkout || []).find(row => row.state === "accepted");
-    if (waiting) {
-      var settled = await dispatchRequest("settle",{id:waiting.id});
-      if (settled.error) { orderGuidance(settled.error==="insufficient_test_credit"?"Payment failed. Check your test credit before placing another order.":"Could not confirm payment. Check your connection and order status."); return; }
-      orderGuidance("Delivery accepted. Your order is confirmed.");
-      assignment = settled.assignment;
+    if (waiting && !settlingDispatch.has(waiting.id)) {
+      settlingDispatch.add(waiting.id);
+      try {
+        var settled = await dispatchRequest("settle",{id:waiting.id});
+        if (settled.error) {
+          if (settled.error !== "auth_changed") orderGuidance(settled.error==="insufficient_test_credit"?"Payment failed. Check your test credit before placing another order.":"Could not confirm payment. Check your connection and order status.");
+          return;
+        }
+        orderGuidance("Delivery accepted. Your order is confirmed.");
+        await displayDispatch(settled);
+      } finally { settlingDispatch.delete(waiting.id); }
+      return;
     }
     if (assignment) {
       var tracked=trackedOrders.find(row=>row.id===assignment.id);
       var key = assignment.id + assignment.state + (tracked?.picked_up_at || "");
       orderGuidance("");
-      if (dispatchView === key) {
-        if(assignment.state==="paid" && driverMark && driverPosition()) driverMark.setLatLng(driverPosition());
+      if (dispatchView === key && offerActiveId === assignment.id) {
+        if(assignment.state==="paid" && orderRouteId===assignment.id && driverMark && driverPosition()) driverMark.setLatLng(driverPosition());
         return;
       }
       var payload = assignment.payload;
@@ -4180,9 +4679,11 @@
         throwOffer(job);
         startOfferCountdown(Math.max(1,Math.ceil((Date.parse(assignment.deadline)-Date.now())/1000)),refreshDispatch);
       } else {
+        var keepSelection = hiddenOfferId === job.id;
         clearOfferCountdown(); pendingOffer=null; offerActiveId=job.id;
         paintActiveOfferCard(job,assignment.state);
-        drawAcceptedRoute(job);
+        if (keepSelection) { hiddenOfferId=job.id; paintDrawerContent(); }
+        if (!keepSelection || orderRouteId===job.id) drawAcceptedRoute(job);
       }
       dispatchView=key;
       return;
@@ -4193,11 +4694,43 @@
     if (pickup && pickup.id !== dispatchPickup) {
       dispatchPickup=pickup.id;
       orderGuidance("No driver accepted. Confirm pickup from the vendor in the drawer.");
-      showDrawerPlacement("Pickup checkout",'<p>No available driver. Delivery was canceled.</p><p>'+escHtml(pickup.vendor.name)+' · '+escHtml(pickup.items.map(row=>row.qty+' × '+row.name).join(", "))+'</p><button class="sheet-go" data-act="dispatch-pickup" data-id="'+escHtml(pickup.id)+'">Confirm pickup from vendor</button>');
     }
   }
-  var powerOn=false;
-  function offersArmed() { return powerOn; }
+  function enableDeliveryRole() {
+    var roles=SNAuth.activeRoles();
+    if (!Object.hasOwn(roles,"driver")) {
+      workspace.roleRequest("driver",SNAuth.user());
+      return false;
+    }
+    if (!roles.driver) SNAuth.toggleRole("driver");
+    return true;
+  }
+  function visitWorkspaceVendor(row) {
+    openCity(row);
+    var shop = Object.assign({discovered:true},discoveredShops.find(s=>s.id===row.id),row);
+    var index = discoveredShops.findIndex(s=>s.id===row.id);
+    if (index<0) discoveredShops.unshift(shop);
+    else discoveredShops[index]=shop;
+    paintShopsOnMap();
+    openVendor(shop);
+  }
+  var powerAccount=null, powerOn=true;
+  function offersArmed() {
+    var account=checkoutAccount() || "guest";
+    if (account!==powerAccount) {
+      powerAccount=account;
+      powerOn=recoveryRead("paused",account)!==true;
+    }
+    return powerOn;
+  }
+  function paintPower() {
+    var button=$("sn-power"), on=offersArmed();
+    button.classList.toggle("on",on);
+    button.classList.toggle("off",!on);
+    button.setAttribute("aria-pressed",String(on));
+    button.title=on?"Pause offers for a break":"Resume offers";
+    button.setAttribute("aria-label",button.title);
+  }
   function orderGuidance(message) {
     $("sn-order-status").textContent=message;
     $("sn-order-guidance").hidden=!message;
@@ -4377,6 +4910,7 @@
     var el=mark.getElement(), key=mark.options.notificationKey;
     if(!el) return;
     var count=noticeAccount===checkoutAccount()? privateNotices?.counts?.[key] || 0 : 0;
+    if (trackingAccount===checkoutAccount()) count+=trackedOrders.filter(order=>activeDelivery(order) && order.vendor.id===key).length;
     var badge=el.querySelector(".notice-count");
     if(!count){badge?.remove();return;}
     if(!badge){badge=document.createElement("span");badge.className="notice-count";el.append(badge);}
@@ -4426,6 +4960,32 @@
   function listingAction(data) {
     return fetchJson("/api/listing-action",{method:"POST",headers:{Authorization:"Bearer "+authToken(),"Content-Type":"application/json"},body:JSON.stringify(data)});
   }
+  var vendorOrderRetry=0, vendorOrderBusy=false;
+  async function sendVendorOrder(account,draft) {
+    if (vendorOrderBusy || account!==checkoutAccount()) return null;
+    vendorOrderBusy=true;
+    try {
+      var result=await listingAction(draft.request);
+      if (result?.ok && recoveryRead("vendor-order",account)?.request.request_id===draft.request.request_id) {
+        recoveryWrite("vendor-order",account,null);
+        if (recoveryRead("cart",account)?.vendor?.id===draft.request.vendor_ref) recoveryWrite("cart",account,null);
+      }
+      return result;
+    } finally {vendorOrderBusy=false;}
+  }
+  async function recoverVendorOrder(account) {
+    if (vendorOrderBusy || Date.now()<vendorOrderRetry) return;
+    var stored=recoveryRead("vendor-order",account);
+    if (!stored?.request) return;
+    if (Date.now()-stored.submitted>86400000) {
+      recoveryWrite("vendor-order",account,null);
+      orderGuidance("Review your earlier vendor request before submitting it again.");
+      return;
+    }
+    vendorOrderRetry=Date.now()+12000;
+    var result=await sendVendorOrder(account,stored);
+    if (result?.ok && account===checkoutAccount()) orderGuidance("Your vendor request was recovered. Awaiting vendor confirmation.");
+  }
   async function payCartAvc() {
     if (!requireCheckoutSignIn()) return;
     if (!$("sn-checkout-client")) return;
@@ -4446,12 +5006,26 @@
       $("sn-checkout-client").disabled=true;
       var request = {kind:"order",vendor_ref:vendor.id,items:vendorMenu(vendor).filter(m=>cartQty(m.i)).map(m=>({name:m.name,qty:cartQty(m.i),sample:m.sample})),
         drops:destinations.map(entry=>({name:entry.pin.name,lat:entry.pin.lat,lng:entry.pin.lng}))};
-      request.request_id = testOrderKey(request);
-      var result = await listingAction(request);
-      if (!result?.ok) { orderGuidance("Vendor order could not be confirmed. Check your connection and retry."); button.disabled=false; $("sn-checkout-client").disabled=false; $("sn-cart-total").textContent="Order request unavailable. Retry to confirm."; return; }
-      cart.items={};
-      sessionStorage.removeItem("sn:test-submit");
-      openSheet("Order requested",'<p>Awaiting vendor confirmation. No payment collected.</p>');
+      var account=checkoutAccount(), previous=recoveryRead("vendor-order",account);
+      var signature=JSON.stringify(request);
+      if (previous && previous.signature!==signature) {
+        orderGuidance("Your previous vendor request is being recovered.");
+        button.disabled=false;
+        $("sn-checkout-client").disabled=false;
+        return;
+      }
+      var draft=previous || {request:{...request,request_id:crypto.randomUUID()},signature,submitted:Date.now()};
+      saveCheckoutDraft();
+      recoveryWrite("vendor-order",account,draft);
+      var result=await sendVendorOrder(account,draft);
+      if (account!==checkoutAccount()) return;
+      if (!result?.ok) {
+        orderGuidance("Your vendor request was saved. SpaceNet will retry when it reconnects.");
+        if (button.isConnected) {button.disabled=false;$("sn-checkout-client").disabled=false;}
+        return;
+      }
+      if (vendor?.id===request.vendor_ref) cart.items={};
+      if (button.isConnected) openSheet("Order requested",'<p>Awaiting vendor confirmation. No payment collected.</p>');
       return;
     }
     var due = deliveryTotal(destinations) / 100;
@@ -4529,6 +5103,8 @@
   var routeRevision = 0;
   function clearRoute() {
     routeRevision++;
+    orderRouteId = null;
+    clearOrderMapMarks();
     if (routeLayer && map) {
       map.removeLayer(routeLayer);
       fittingRoute = true;
@@ -4558,15 +5134,18 @@
     var scores = paths.map(path => Array.from(path).filter(id => penalties.has(id)).length);
     return routes[scores.indexOf(Math.min(...scores))];
   }
-  function drawRoute(from, to, driver) {
+  function drawRoute(from, to, driver, orderId) {
     if (!map || typeof L === "undefined") return;
     clearRoute();
+    orderRouteId = orderId ? String(orderId) : null;
     map.setMinZoom(2);
     var revision = routeRevision;
     var stops = driver && [driver.lat,driver.lng].every(Number.isFinite) ? [driver, from, to] : [from, to];
     routeLayer = L.polyline(stops.map(function (p) { return [p.lat, p.lng]; }), {
-      className: "sn-route-line", color: "#79dfff", weight: 4, opacity: 0.95, dashArray: "6 5"
+      className: "sn-route-line", color: "#79dfff", weight: 5, opacity: 0.95, dashArray: "6 5", bubblingMouseEvents:false
     }).addTo(map);
+    if (!orderId) clearDriverMark();
+    if (orderId) routeLayer.on("click",e=>{if (!chooseWorkspacePoint(e.latlng)) openTrackedOrder(orderId,null,true);});
     fitOfferRoute();
     var coords = stops.map(function (p) { return p.lng + "," + p.lat; }).join(";");
     var url = "https://router.project-osrm.org/route/v1/driving/" + coords + "?overview=full&geometries=geojson";
@@ -4772,7 +5351,7 @@
   var aiStatus = "";
   var aiPending = false;
   function showAI(status) {
-    if (newsSelection) stopNews();
+    if (!drawerAI) resetMapDrawer();
     drawerAI = true;
     drawerHome = false;
     drawerNews = "";
@@ -4852,9 +5431,122 @@
     layoutChrome();
   }
   var resourceFrames = 0;
+  function closeResourceMonitor() {
+    $("sn-resource-dialog").hidden=true;
+    $("sn-resources").setAttribute("aria-expanded","false");
+  }
+  function bindResourceFleet() {
+    var root=$("sn-resource-fleet"), names=resourceNames;
+    var resources=Object.keys(names), device=resourceDeviceId(), account="";
+    var initial=()=>({limits:Object.fromEntries(resources.map(key=>[key,30])),linked:false});
+    var state={device:initial(),fleet:initial()}, available=false, queue=Promise.resolve(), queued=0;
+    var pending={device:0,fleet:0}, editing={device:false,fleet:false};
+    var sections=[["device","This device"],["fleet","Mining fleet"]];
+    root.innerHTML=sections.map(([scope,label])=>'<fieldset id="sn-budget-'+scope+'"><legend>'+label+'</legend>'+
+      resources.map(key=>'<label class="resource-budget"><span>'+names[key]+'</span><input type="range" min="0" max="100" value="30" data-limit="'+key+'" aria-label="'+label+' '+names[key]+'"><output>30%</output></label>').join("")+
+      '<button class="sheet-go resource-lock" type="button" data-lock="'+scope+'" aria-pressed="false">Lock sliders together</button>'+
+      (scope==="device" ? '<label><input id="sn-resource-opt-in" type="checkbox"> Make this device available for mining</label><p id="sn-resource-effective" class="note"></p>' :
+      '<p id="sn-fleet-status" class="note" role="status"></p><ul id="sn-fleet-devices" class="resource-devices"></ul>')+'</fieldset>').join("")+
+      '<p id="sn-resource-meter" class="note" role="status"></p>';
+    var optIn=$("sn-resource-opt-in");
+    function paintLimits(scope) {
+      var group=$("sn-budget-"+scope);
+      group.querySelectorAll("[data-limit]").forEach(input=>{
+        var value=state[scope].limits[input.dataset.limit];
+        if(Number(input.value)!==value) input.value=value;
+        input.nextElementSibling.textContent=value+"%";
+      });
+      group.querySelector("[data-lock]").setAttribute("aria-pressed",String(state[scope].linked));
+    }
+    function render(data) {
+      $("sn-budget-fleet").disabled=!account;
+      optIn.disabled=!account;
+      if (!account) {
+        $("sn-fleet-status").textContent="Sign in to see devices on this account.";
+        $("sn-fleet-devices").replaceChildren();
+        $("sn-resource-effective").textContent="";
+      } else if (!data?.ok) {
+        $("sn-fleet-status").textContent="Fleet connection unavailable.";
+      } else {
+        for (var [scope] of sections) if (!pending[scope] && !editing[scope]) { state[scope]=data[scope]; paintLimits(scope); }
+        if (!pending.device) { available=!!data.device.available; optIn.checked=available; }
+        $("sn-resource-effective").textContent=data.fleetManaged && available
+          ? "Fleet limits apply while this device is available." : "";
+        var devices=data.devices || [];
+        $("sn-fleet-status").textContent=devices.filter(row=>row.online).length+" online · "+
+          devices.filter(row=>row.online && row.available).length+" available for mining";
+        $("sn-fleet-devices").innerHTML=devices.map(row=>'<li><b>'+escHtml(row.label)+' · '+escHtml(row.device.slice(0,6))+'</b> · '+
+          (row.online ? (row.background?"Background":"Online")+(row.available?" · Available for mining":" · Sharing off") :
+          "Last seen "+escHtml(new Date(row.last_seen).toLocaleString()))+'</li>').join("");
+      }
+      var meter=data?.metering;
+      var amount=value=>Number(value).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})+" AV€";
+      $("sn-resource-meter").textContent=!account ? "" : !meter ? "Awaiting verified contribution and usage data." :
+        "Verified contribution "+amount(meter.contributed)+" · usage "+amount(meter.consumed)+
+        " · reward "+amount(meter.reward)+" · amount due "+amount(meter.due)+
+        (meter.settled_at ? " · Wallet updated" : Number(meter.due)>0 ? " · Wallet settlement pending" : "")+
+        (Number(meter.due)>0 ? ". Increase your fleet contribution to cover usage." : "");
+    }
+    function send(action) {
+      var owner=account;
+      if (!owner) { render(); return; }
+      if (action==="heartbeat" && queued) return;
+      var form=deviceFormFactor();
+      var details={device,label:form[0].toUpperCase()+form.slice(1),form_factor:form,installed:runningInstalled(),background:document.hidden};
+      if(action!=="heartbeat"){pending[action]++;details={...details,...state[action],available};}
+      queued++;
+      queue=queue.then(async function(){
+        var data=owner===checkoutAccount() && await fetchJson("/api/resource-fleet",{method:"POST",
+          headers:{"Content-Type":"application/json",Authorization:"Bearer "+authToken()},
+          body:JSON.stringify({action,details}),signal:AbortSignal.timeout(10000)});
+        if(action!=="heartbeat") pending[action]--;
+        if(owner===checkoutAccount() && owner===account) render(data);
+      }).finally(()=>{queued--;}).catch(()=>{});
+    }
+    root.addEventListener("input",function(e){
+      var key=e.target.dataset.limit;
+      if (!key) return;
+      var scope=e.target.closest("fieldset").id.slice("sn-budget-".length), value=Number(e.target.value);
+      editing[scope]=true;
+      state[scope]={...state[scope],limits:state[scope].linked ? Object.fromEntries(resources.map(name=>[name,value])) :
+        {...state[scope].limits,[key]:value}};
+      paintLimits(scope);
+    });
+    root.addEventListener("change",function(e){
+      if(e.target===optIn){available=optIn.checked;send("device");}
+      if(e.target.dataset.limit){
+        var scope=e.target.closest("fieldset").id.slice("sn-budget-".length);
+        editing[scope]=false;send(scope);
+      }
+    });
+    root.addEventListener("click",function(e){
+      var scope=e.target.dataset.lock;
+      if (!scope) return;
+      state[scope]={...state[scope],linked:!state[scope].linked};
+      paintLimits(scope);send(scope);
+    });
+    function heartbeat() {
+      var owner=checkoutAccount();
+      if(owner!==account){
+        account=owner;
+        for(var [scope] of sections){editing[scope]=false;state[scope]=initial();paintLimits(scope);}
+        available=false;optIn.checked=false;
+        $("sn-fleet-devices").replaceChildren();
+      }
+      if (account) send("heartbeat");
+      else render();
+    }
+    heartbeat();
+    setInterval(heartbeat,30000);
+    window.addEventListener("spacenet:signed-in",heartbeat);
+    window.addEventListener("spacenet:signed-out",heartbeat);
+    document.addEventListener("visibilitychange",heartbeat);
+    return heartbeat;
+  }
   function bindMonitor() {
     var button = $("sn-resources"), dialog = $("sn-resource-dialog");
     if (!button || !dialog) return;
+    var refreshFleet=bindResourceFleet();
     var battery = null, blockedMs = 0, observer = null;
     var probeAt = 0, responseMs = null, probeFailed = false, probing = false;
     if (navigator.getBattery) {
@@ -4871,7 +5563,7 @@
     }
     var metrics = [
       {name:"Battery",color:"#70e5ff"}, {name:"RAM",color:"#57aaff"},
-      {name:"CPU",color:"#4897e0"}, {name:"Network",color:"#a5eaff"},
+      {name:"CPU",color:"#a1aaff"}, {name:"Network",color:"#a5eaff"},
       {name:"CPU temperature",color:"#888fff"}, {name:"Battery temperature",color:"#7fdfc4"}
     ];
     var metricAlerts=[], fileHandle=null, readingFile=false, hardware=null;
@@ -4938,9 +5630,8 @@
           graph.beginPath(); graph.moveTo(0, h * line / metrics.length); graph.lineTo(w, h * line / metrics.length); graph.stroke();
         }
       }
-      metrics.forEach(function(metric,i){
-        var lane=h/metrics.length, left=overview?(w>=60?25:0):133;
-        if(overview && left){graph.font="bold "+Math.max(6,Math.min(10,lane))+"px system-ui";graph.fillStyle=metric.color;graph.fillText(["BAT","RAM","CPU","NET","CPU°","BAT°"][i],0,lane*(i+1)-1); }
+      (overview ? metrics.slice(0,4) : metrics).forEach(function(metric,i,list){
+        var lane=h/list.length, left=overview?0:133;
         if(!overview){
           graph.font="bold 14px system-ui";
           graph.fillStyle=metricAlerts[i]?"#ff526e":metric.color;
@@ -4952,9 +5643,9 @@
           var value=sample.lines[i];
           if(!Number.isFinite(value)){previous=null;return;}
           var x=left+2+(w-left-4)*j/Math.max(1,history.length-1);
-          var height=overview && !left?h:lane;
+          var height=lane;
           var pad=overview?1:3;
-          var y=(overview && !left?0:i*lane)+height-pad-(height-2*pad)*Math.min(1,Math.max(0,value));
+          var y=i*lane+height-pad-(height-2*pad)*Math.min(1,Math.max(0,value));
           graph.strokeStyle=sample.high[i]?"#ff526e":metric.color;
           graph.beginPath();graph.moveTo(previous?.x ?? x-1,previous?.y ?? y);graph.lineTo(x,y);graph.stroke();
           previous={x,y};
@@ -5000,7 +5691,7 @@
         memory.join(" · ") || "Unavailable in this browser",
         performanceReadings.join(" · ") || "Unavailable in this browser",
         offline ? "Offline" : network.join(" · ") || "Online",
-        "Unavailable in this browser"
+        "Unavailable in this browser", "Unavailable in this browser"
       ];
       alerts = [];
       if (level != null && level <= .15 && !battery.charging) alerts.push("Low battery");
@@ -5031,11 +5722,17 @@
       if (!dialog.hidden) renderDetails();
     }
     button.addEventListener("click", function () {
+      if (!dialog.hidden) { resetMapDrawer(); setDrawerHeight(collapsedDrawerH()); return; }
+      resetMapDrawer();
       dialog.hidden=false;setDrawerHeight(offerDrawerH());dialog.scrollIntoView({block:"nearest"});
+      button.setAttribute("aria-expanded","true");
       renderDetails();
       probeNetwork();
+      refreshFleet();
+      paintCrawlerState();
     });
-    $("resource-close").onclick=()=>{dialog.hidden=true;};
+    $("resource-close").onclick=function(){resetMapDrawer();setDrawerHeight(collapsedDrawerH());};
+    $("sn-restart-crawlers").onclick=restartCrawlers;
     sample();
     setInterval(async function(){await readHardware();sample();}, 1000);
     window.addEventListener("online", sample);
@@ -5087,6 +5784,7 @@
     var upperControls = Math.max(powerBtn ? powerBtn.getBoundingClientRect().bottom : 0,
       supportBtn ? supportBtn.getBoundingClientRect().bottom : 0);
     document.body.classList.toggle("drawer-covers-map-controls", H - lift < upperControls + 56);
+    layoutQuickSliders();
     var desk = $("sn-support-sheet");
     var sup = $("sn-support");
     if (desk && desk.classList.contains("on")) {
@@ -5472,16 +6170,6 @@
       return '<div class="sn-exch-row ' + (m.role === "user" ? "u" : "a") + '"><b>' + role + "</b><span>" + escHtml(m.content) + "</span></div>";
     }).join("") + "</div>";
   }
-  function txnsHtml() {
-    loadTxns();
-    if (!txns.length) return '<p class="note">No stored transactions yet.</p>';
-    return '<div class="sn-txns"><h3>TRANSACTIONS</h3>' + txns.slice(0, 40).map(function (t) {
-      var when = "";
-      try { when = new Date(t.completed_at || t.created_at).toLocaleString("en-GB"); } catch (e) {}
-      var retain = t.retain_until ? (" · keep→" + String(t.retain_until).slice(0, 10)) : " · keep≥6y";
-      return '<div class="sn-txn"><b>' + escHtml(t.summary || t.client_id || "tx") + "</b><span>" + escHtml(when + retain) + "</span></div>";
-    }).join("") + "</div>";
-  }
   function paintDrawerCart(profile) {
     var footer = $("sn-drawer-cart");
     var active = !!(profile && vendor && profileIsVendor(profile.actor) && profileId(profile.actor) === profileId(vendor));
@@ -5491,12 +6179,14 @@
     var subtotal = cartSubtotal();
     var items = Object.values(cart.items).reduce(function (count, qty) { return count + qty; }, 0);
     var html = (active && !state?.history ? '<div class="drawer-cart-line"><span>Cart · ' + items + (items === 1 ? ' item' : ' items') +
-      ' · <b>' + subtotal + ' AV€</b></span>' +
+      (vendor.externalOrdering ? '' : ' · <b>' + subtotal + ' AV€</b>') + '</span>' +
       '<button type="button" class="sheet-go primary" data-act="' + (usesTestCheckout(profile.actor) ? "test-checkout" : "open-order") + '"' +
-      (subtotal > 0 ? '' : ' disabled') + '>Place order</button>'+trackingMarkup(profileId(vendor))+'</div>' : '') +
-      '<nav class="drawer-cart-links" aria-label="Profile sections">' +
-      (state && state.data ? '<button type="button" class="sheet-go" data-act="profile-orders">History</button>' : '<span></span>') +
-      '<button type="button" class="sheet-go chat-button" data-unread="'+ (chatCount.account===checkoutAccount() && chatCount.key===profileId(profile.actor) && chatCount.value>0) +'" data-act="profile-chat">Messaging <b>'+ (chatCount.key===profileId(profile.actor) && chatCount.account===checkoutAccount()?chatCount.value:0) +'</b></button></nav>';
+      ((vendor.externalOrdering ? items > 0 : subtotal > 0) ? '' : ' disabled') + '>Place order</button>'+trackingMarkup(profileId(vendor))+'</div>' : '') +
+      (profile.actor.self ? '<nav class="drawer-cart-links" aria-label="Account sections">' +
+        '<button type="button" class="sheet-go" data-act="profile-orders">History</button>' +
+        '<button type="button" class="sheet-go" data-act="profile-chat">Conversations' +
+        (chatCount.account===checkoutAccount() && chatCount.value ? ' · '+chatCount.value : '') + '</button></nav>' : "");
+    footer.hidden = !html;
     if (footer.__snBody !== html) {
       footer.__snBody = html;
       footer.innerHTML = html;
@@ -5516,37 +6206,10 @@
   }
   function openProfileChat(target,title) {
     if (!checkoutAccount()) {openOwnProfile();return;}
-    openSheet(title || "Messaging",'<button hidden id="chat-older" class="sheet-go">Earlier messages</button><div id="chat-log" role="log"></div><form id="chat-compose"><textarea class="field" required maxlength="1000" aria-label="Message"></textarea><button class="sheet-go" disabled>Send</button><p role="status"></p></form>');
-    var form=$("chat-compose"), log=$("chat-log"), older=$("chat-older"), account=checkoutAccount();
-    var entries=new Map(), exhausted=false, busy=false;
-    async function load(kind,previous) {
-      if(busy || !form.isConnected || account!==checkoutAccount()) return;
-      busy=true;
-      var first=log.firstElementChild;
-      var data=await listingAction({...target,kind,text:kind==="chat-send"?form.querySelector("textarea").value:undefined,
-        before_time:previous && first ? first.dataset.time:undefined,before_id:previous && first ? first.dataset.id:undefined});
-      busy=false;
-      if (!form.isConnected || account!==checkoutAccount()) return;
-      var status=form.querySelector('[role="status"]');
-      if (!data?.ok || !data.linked) {status.textContent=data?.ok?"This profile has no linked messaging account yet.":"Conversation unavailable. Try again.";return;}
-      form.querySelector("button").disabled=false;
-      if(kind==="chat-send") form.reset();
-      var rows=data.rows || [];
-      if ((previous || !entries.size) && rows.length<50) exhausted=true;
-      rows.forEach(row=>entries.set(row.id,row));
-      var sorted=Array.from(entries.values()).sort((a,b)=>a.created_at.localeCompare(b.created_at)||a.id.localeCompare(b.id));
-      log.innerHTML=sorted.map(row=>'<p data-time="'+escHtml(row.created_at)+'" data-id="'+escHtml(row.id)+'"><b>'+(row.outgoing?'You':'Received')+'</b> '+escHtml(row.body)+' <small>'+escHtml(transactionDate(row.created_at))+'</small></p>').join("");
-      older.hidden=exhausted || !entries.size;
-      status.textContent=entries.size?"":"No messages yet.";
-      refreshChatCount();
-    }
-    older.onclick=()=>load("chat-open",true);
-    form.onsubmit=e=>{e.preventDefault();load("chat-send");};
-    load("chat-open");
-    var timer=setInterval(()=>{if (!form.isConnected || !$("sn-sheet").classList.contains("on") || account!==checkoutAccount()) clearInterval(timer);else if(!document.hidden) load("chat-open");},5000);
+    openWorkspacePeer(target,title || "Conversation");
   }
   function jumpToProfileSection(id) {
-    if (id !== "profile-messaging") return;
+    if (!["vendor-menu","vendor-pending"].includes(id)) return;
     var target = $(id);
     if (!target) return;
     var sheet = $("sheet");
@@ -5568,18 +6231,13 @@
     var body = "";
     var profile = drawerAI || drawerNews || drawerHome || drawerPlacement ? null : drawerProfile;
     paintDrawerCart(profile);
-    if (drawerAI && !offerActiveId) body = '<article class="drawer-profile"><header class="home-title"><h2>SpaceNet AI</h2>' +
+    if (drawerAI) body = '<article class="drawer-profile"><header class="home-title"><h2>SpaceNet AI</h2>' +
       '<button type="button" class="sheet-x" data-act="ai-close" aria-label="Close SpaceNet AI">×</button></header>' +
       (aiStatus ? '<p class="sn-ai-status">' + escHtml(aiStatus) + '</p>' : '') + exchangeHtml() + '</article>';
     else if (drawerNews) body = newsDeskMarkup();
     else if (drawerHome) body = homeMarkup();
     else if (drawerPlacement) body = drawerPlacement;
     else if (profile) body = profileMarkup(profile);
-    else {
-      if (task) body += '<div class="sn-now">' + task + "</div>";
-      body += exchangeHtml();
-      body += txnsHtml();
-    }
     var profileKey = profile ? profileId(profile.actor) + ":" + checkoutAccount() : "";
     if (sheet.__snBody !== body || sheet.__snProfileKey !== profileKey) {
       var entry = sheet.__snProfileKey === profileKey && sheet.querySelector("form:focus-within[data-profile-action]");
@@ -5597,79 +6255,31 @@
         if (nextButton && !nextButton.disabled) nextButton.focus({ preventScroll: true });
       }
     }
+    var context=$("sn-drawer-context");
+    var contact=profile && !profile.actor.self && profileRole(profile.actor)!=="News" && !profileOrdersFor(profile.actor)?.history ?
+      workspace.section(chatTarget(profile.actor),profile.actor.name) : "";
+    if (context.__content!==contact) { context.__content=contact; context.innerHTML=contact; }
+    if (drawerHome) syncHomeControls();
+    workspace?.syncConversation();
   }
   function bindPower() {
-    var power = $("sn-power");
-    if (!power || power.__sn) return;
-    power.__sn = true;
+    var power=$("sn-power");
+    if (power.__sn) return;
+    power.__sn=true;
     $("sn-guidance-close").onclick=()=>orderGuidance("");
-    var indicator = $("sn-power-count");
-    var pointer = null, keyboard = null, timer = 0, started = 0;
-    function paint() {
-      var on = offersArmed();
-      power.classList.toggle("on", on);
-      power.classList.toggle("off", !on);
-      power.setAttribute("aria-pressed", String(on));
-      power.title = "Hold 3 seconds to " + (on ? "turn offers off" : "turn offers on");
-    }
-    function cancel() {
-      clearInterval(timer);
-      timer = 0;
-      pointer = null;
-      keyboard = null;
-      indicator.textContent = "";
-      power.classList.remove("holding");
-    }
-    function tick() {
-      var remaining = 3000 - (performance.now() - started);
-      if (remaining > 0) {
-        var count = String(Math.ceil(remaining / 1000));
-        if (indicator.textContent !== count) indicator.textContent = count;
-        return;
-      }
-      cancel();
-      var on = !offersArmed();
+    paintPower();
+    power.onclick=function() {
+      var on=!offersArmed();
       powerOn=on;
-      paint();
-      refreshDispatch();
-      if (on && testOrder && !testOrder.accepted && !pendingOffer) showTestOffer(testOrder, testOrder.drivers[0]);
+      recoveryWrite("paused",powerAccount,on?null:true);
+      paintPower();
+      nextDispatchPoll=0;
+      if (on && driverAvailable() && !driverPosition()) orderGuidance("Allow GPS or use a driver pin in Orders.");
       if (!on && pendingOffer) closeOffer(pendingOffer.id);
-    }
-    function begin() {
-      started = performance.now();
-      power.classList.add("holding");
-      indicator.textContent = "3";
-      timer = setInterval(tick, 40);
-    }
-    paint();
-    power.addEventListener("pointerdown", function (e) {
-      if (timer || !e.isPrimary || e.button !== 0) return;
-      pointer = e.pointerId;
-      power.setPointerCapture(pointer);
-      begin();
-    });
-    power.addEventListener("pointermove", function (e) {
-      if (e.pointerId !== pointer) return;
-      var box = power.getBoundingClientRect();
-      if (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom) cancel();
-    });
-    ["pointerup", "pointercancel", "lostpointercapture"].forEach(function (type) {
-      power.addEventListener(type, function (e) { if (e.pointerId === pointer) cancel(); });
-    });
-    power.addEventListener("contextmenu", function (e) { e.preventDefault(); });
-    power.addEventListener("keydown", function (e) {
-      if (e.key !== " " && e.key !== "Enter") return;
-      e.preventDefault();
-      if (timer || e.repeat) return;
-      keyboard = e.key;
-      begin();
-    });
-    power.addEventListener("keyup", function (e) {
-      if (e.key === keyboard) cancel();
-    });
-    power.addEventListener("blur", cancel);
-    window.addEventListener("blur", cancel);
-    document.addEventListener("visibilitychange", function () { if (document.hidden) cancel(); });
+      if (!on && fleetPinPreferences.share_guest && checkoutAccount()) listingAction({kind:"fleet-pause-driver"});
+      if (on && testOrder && !testOrder.accepted && !pendingOffer) showTestOffer(testOrder,testOrder.drivers[0]);
+      refreshDispatch();
+    };
   }
   function bindDrawer() {
     var d = $("drawer"), handle = $("handle");
@@ -5715,7 +6325,14 @@
       else newsPlayer.playVideo();
     });
     bindNewsFeedback(sheet);
-    sheet.addEventListener("submit", submitProfileEntry);
+    $("sn-drawer-context").addEventListener("submit",workspace.submit);
+    sheet.addEventListener("submit",function(event){
+      if (event.target.dataset.workspaceForm) { workspace.submit(event); return; }
+      if(event.target.id==="sn-news-search"){
+        event.preventDefault();
+        researchNews(event.target.elements.topic.value);
+      } else submitProfileEntry(event);
+    });
     var touch = null, coastFrame = 0;
     cancelDrawerCoast = function () {
       if (coastFrame) cancelAnimationFrame(coastFrame);
@@ -5736,6 +6353,7 @@
     d.addEventListener("pointerdown",function(e){
       if(e.pointerType!=="mouse" || e.button!==0 || handle.contains(e.target)) return;
       suppressClick=false;
+      if (e.target.matches('input[type="range"]')) return;
       mouseDrag={x:e.clientX,y:e.clientY,last:e.clientY,moved:false,id:e.pointerId};
     },true);
     window.addEventListener("pointermove",function(e){
@@ -5770,7 +6388,7 @@
     }
     d.addEventListener("touchstart", function (e) {
       if (coastFrame) setDrawerHeight(drawerH);
-      if (e.touches.length !== 1) { touch = null; return; }
+      if (e.touches.length !== 1 || e.target.matches('input[type="range"]')) { touch = null; return; }
       var p = e.touches[0];
       touch = {
         x: p.clientX, y: p.clientY, lastY: p.clientY, lastTime: performance.now(),
@@ -5845,12 +6463,7 @@
       setOpen(false);
       openTransactionHistory();
     });
-    $("sn-pending-orders").onclick = function () {
-      var active = window.SNAuth?.activeRoles().driver;
-      showDrawerPlacement("Pending delivery orders", '<p>' + (active ? 'Delivery driver role is on.' : 'Enable your delivery driver role to receive nearby orders.') + '</p>' +
-        (active ? '' : '<button class="sheet-go" data-act="enable-delivery">Enable delivery driver</button>') + driverLocationControls() +
-        (offersArmed() ? '' : '<p>Hold the power button for three seconds to receive offers.</p>'));
-    };
+    $("sn-pending-orders").onclick = openDispatchOrders;
     $("sn-list-vendor").onclick = function () {
       setOpen(false);
       var pt = cityOn && map ? map.getCenter() : here || aim;
@@ -5862,6 +6475,10 @@
     $("sn-news-menu").addEventListener("click", function () {
       setOpen(false);
       openNewsDesk("events");
+    });
+    $("sn-scan-nearby").addEventListener("click", function () {
+      setOpen(false);
+      scanNearbyShops();
     });
     var viewBtn = $("sn-view");
     var outBtn = $("sn-view-out");
@@ -5877,6 +6494,7 @@
     }
   }
   var drawerNews = "";
+  var newsQuery = "", newsSearchResults = null, newsSearchId=0;
   var newsDeskCache = Object.create(null);
   var newsDeskLoading = Object.create(null);
   var newsDeskTabs = { events: "News", investments: "Investments", culture: "Arts & Culture", spacenet: "SpaceNet" };
@@ -5957,9 +6575,10 @@
   function newsClipCards(items) {
     return items.filter(function (item) { return item && /^[\w-]{11}$/.test(item.id); }).map(function (item) {
       var where = item.location && item.location.kind === "story" ? " · " + escHtml(item.location.name) : "";
-      return '<button type="button" class="news-desk-clip" data-act="news-video" data-id="' + item.id + '" aria-controls="sn-news-player" aria-expanded="false">' +
+      return '<div><button type="button" class="news-desk-clip" data-act="news-video" data-id="' + item.id + '" aria-controls="sn-news-player" aria-expanded="false">' +
         '<img loading="lazy" alt="" src="https://i.ytimg.com/vi/' + item.id + '/default.jpg">' +
-        '<span><b>' + escHtml(item.title) + '</b><small>' + escHtml(item.source) + where + '</small></span></button>';
+        '<span><b>' + escHtml(item.title) + '</b><small>' + escHtml(item.source) + where + '</small></span></button>'+
+        '<button type="button" class="sheet-go" data-act="news-research" data-topic="'+escHtml(item.title)+'">Research story</button></div>';
     }).join("");
   }
   function marketRows(items) {
@@ -5986,7 +6605,15 @@
     var liked = newsLikes();
     items = items.slice().sort((a,b) => newsRank(b, liked) - newsRank(a, liked));
     var body;
-    if (drawerNews === "investments") {
+    if (newsQuery) {
+      var research='https://news.google.com/search?q='+encodeURIComponent(newsQuery);
+      body='<section class="profile-section"><h3>'+escHtml(newsQuery)+'</h3>'+
+        '<a class="sheet-go" href="'+escHtml(research)+'" target="_blank" rel="noopener noreferrer">Research across publishers</a>'+
+        (newsSearchResults ? newsSearchResults.filter(row=>/^https:\/\/news\.google\.com\/rss\/articles\//.test(row.link)).map(row=>
+          '<a class="news-desk-clip" href="'+escHtml(row.link)+'" target="_blank" rel="noopener noreferrer"><span>'+escHtml(row.title)+
+          '<small>'+escHtml(row.source)+'</small></span></a>').join("") || '<p class="note">No articles returned for this topic.</p>' :
+          '<p class="note" role="status">Searching news…</p>')+'</section>';
+    } else if (drawerNews === "investments") {
       body = '<p class="note">Exchange quotes via Yahoo Finance. Prices may be delayed.</p>' + (marketRows(items) || fallback);
     } else if (drawerNews === "culture") {
       body = '<article class="fanes-feature"><img src="/js/spacenet/assets/fanes-illustration.webp" alt="">' +
@@ -6009,90 +6636,101 @@
       '<nav class="news-desk-tabs" aria-label="News sections">' + Object.keys(newsDeskTabs).sort((a,b) => Number(liked[b] || 0) - Number(liked[a] || 0)).map(function (key) {
         return '<button type="button" class="sheet-go" data-act="news-desk" data-id="' + key + '" aria-pressed="' +
           (drawerNews === key) + '">' + newsDeskTabs[key] + '</button>';
-      }).join("") + '</nav><p class="note">Hold a story or section to see more or less like it.</p>'  + body + '</article>';
+      }).join("") + '</nav><form id="sn-news-search"><label for="news-research-query">Search news</label>'+
+      '<input class="field" type="search" id="news-research-query" name="topic" maxlength="100" required value="'+escHtml(newsQuery)+'">'+
+      '<button class="sheet-go" type="submit">Research topic</button></form>'+
+      '<button class="sheet-go" type="button" data-act="news-refresh">Refresh news</button> '+
+      '<button class="sheet-go" type="button" data-act="home-resources">Crawler status and restart</button>'+
+      '<p class="note" role="status">'+escHtml(newsCrawlerState)+'</p>'+body+'</article>';
   }
-  function openNewsDesk(section) {
-    if (newsSelection) stopNews();
-    drawerAI = false;
-    if (!Object.hasOwn(newsDeskTabs, section)) section = "events";
+  function researchNews(query) {
+    query=String(query || "").trim().slice(0,100);
+    if (!query) return;
+    openNewsDesk("events",query);
+    var revision=++newsSearchId;
+    fetchJson("/api/news?events=1&q="+encodeURIComponent(query),{cache:"no-store"}).then(function(data){
+      if(revision!==newsSearchId || !drawerNews) return;
+      newsSearchResults=Array.isArray(data?.articles) ? data.articles : [];
+      paintDrawerContent();
+    });
+  }
+  function openNewsDesk(section, query) {
     var opening = !drawerNews;
+    resetMapDrawer();
+    if (!Object.hasOwn(newsDeskTabs, section)) section = "events";
     drawerHome = false;
     $("logo").setAttribute("aria-expanded", "false");
     clearDrawerPlacement();
     drawerNews = section;
+    newsQuery=query || "";
+    newsSearchResults=null;
+    newsSearchId++;
     if ($("sn-sheet").classList.contains("on")) closeSheet();
     paintDrawerContent();
     $("sheet").scrollTop = 0;
     if (opening || drawerH <= collapsedDrawerH() + 8) setDrawerHeight(offerDrawerH());
-    refreshNewsDesk(section);
+    if (!newsQuery) refreshNewsDesk(section);
   }
-  function refreshNewsDesk(section) {
+  function refreshNewsDesk(section, force) {
     var previous = newsDeskCache[section];
-    if (newsDeskLoading[section] || (previous && previous.until > Date.now())) return;
+    if (newsDeskLoading[section] || (!force && previous && previous.until > Date.now())) return;
     newsDeskLoading[section] = true;
-    paintDrawerContent();
+    newsCrawlerState="Refreshing…";
+    paintCrawlerState();
+    if (drawerNews===section) paintDrawerContent();
     var endpoint = section === "investments" ? "/api/market-news"
       : section === "culture" || section === "spacenet" ? "/api/news?section=" + section : "/api/news?events=1";
-    fetchJson(endpoint, { cache: "no-store" }).then(function (data) {
+    if (force && section!=="investments") endpoint+="&refresh=1";
+    fetchJson(endpoint, { cache:"no-store", signal:AbortSignal.timeout(12000) }).then(function (data) {
       newsDeskCache[section] = { data: data, until: Date.now() + (data && data.items && data.items.length ? 60000 : 15000) };
       newsDeskLoading[section] = false;
+      newsCrawlerState=data?.items?.length ? "Updated "+new Date().toLocaleTimeString()+"." : data
+        ? "No recent stories returned." : "News sources unavailable.";
+      paintCrawlerState();
       if (drawerNews === section) paintDrawerContent();
     });
   }
   var drawerHome = false;
   var homeVersion = "";
-  var homeStatus = "";
   var homeLoading = false;
-  var homeRoleLabels = {
-    client: "User", support:"Support", vendor: "Vendor", driver: "Delivery driver",
-    ambassador: "Ambassador", partner: "Partner", owner: "Owner", admin: "Admin"
-  };
+  var homeUpdating = false;
   function userRoleMarkup() {
-    var account = SNAuth.user(), assigned = account.roles || [];
-    var active = SNAuth.activeRoles();
-    var roleList = ["client", "vendor", "driver", "support", "ambassador", "partner", "admin", "owner"];
-    return '<p class="note">Account roles · ' + escHtml(assigned.join(", ") || "Client") + '</p>' +
-      (account ? '<section class="profile-section"><h3>Role availability</h3><div class="home-roles">' + roleList.map(function (role) {
-        var allowed = Object.hasOwn(active,role);
-        return '<button type="button" class="sheet-go" data-act="home-role" data-role="' + role + '" aria-pressed="' + !!active[role] + '"' +
-          (allowed ? '' : ' disabled') + '><span>' + homeRoleLabels[role] + '</span><small>' +
-          (allowed ? active[role] ? 'On' : 'Off' : 'Unassigned') + '</small></button>';
-      }).join("") + '</div></section>' : '');
+    return workspace.rolesMarkup(SNAuth.activeRoles(),SNAuth.user());
   }
-  var installEvent;
-  window.addEventListener("beforeinstallprompt", function (event) {
-    event.preventDefault();
-    installEvent = event;
-  });
   function homeMarkup() {
     return '<article class="drawer-profile home-panel"><header class="home-title">' +
       '<h2>SpaceNet Home</h2><button type="button" class="sheet-x" data-act="home-close" aria-label="Close Home">×</button></header>' +
-      '<section class="profile-section"><h3>City map layers</h3><button class="sheet-go" aria-pressed="' + (localStorage.getItem("sn:dark-map")!=="1") + '" data-act="map-light">☀️ Bright</button> <button class="sheet-go" aria-pressed="' + (localStorage.getItem("sn:dark-map")==="1") + '" data-act="map-dark">🌌 Dark</button><label>Map brightness <output id="brightness-value">'+mapBrightness()+'%</output><input type="range" id="map-brightness" min="35" max="120" value="'+mapBrightness()+'"></label></section>' +
-      '<section class="profile-section"><h3>Installation</h3><button class="sheet-go" data-act="install-app">Install on computer or phone</button> ' +
-      '<a class="sheet-go" href="/" target="_blank" rel="noopener">Open web version</a></section>' +
-      '<section class="profile-section"><h3>Version</h3>' +
+      '<section class="profile-section" aria-label="Version">' +
       '<div class="home-build"><span>Loaded <b>' + escHtml(VER) + '</b></span>' +
-      '<span>Latest <b>' + escHtml(homeVersion || (homeLoading ? 'Checking…' : 'Unavailable')) + '</b></span></div>' +
-      '<button type="button" class="sheet-go primary" data-act="home-update">Force update</button>' +
-      '<button type="button" class="sheet-go" data-act="home-clear-cache">Clear cache</button>' +
-      '<p class="note" role="status">' + escHtml(homeStatus) + '</p></section>'  + '</article>';
+      '<span>Latest <b id="home-latest"></b></span></div>' +
+      '<button type="button" id="home-update" class="home-update-button" data-act="home-update">Update and restart SpaceNet</button>' +
+      '<p class="note" id="home-update-status" role="status"></p></section>' +
+      '<section class="profile-section"><button class="home-update-button" data-act="home-install">Install and connected devices · AV€</button></section>' +
+      '<section class="profile-section"><button class="home-update-button" data-act="home-news">News and crawlers</button></section></article>';
+  }
+  function syncHomeControls() {
+    var slider = $("map-brightness");
+    if (!slider) return;
+    if (Number(slider.value) !== mapBrightness) slider.value = mapBrightness;
+    $("brightness-value").textContent = mapBrightness + "%";
+    if (!$("home-latest")) return;
+    $("home-latest").textContent = homeVersion || (homeLoading ? "Checking…" : "Unavailable");
+    $("home-update").disabled = homeUpdating;
+    $("home-update-status").textContent = homeUpdating ? "Updating SpaceNet…" : "";
   }
   async function checkHomeVersion() {
     if (homeLoading) return;
     homeLoading = true;
-    paintDrawerContent();
+    syncHomeControls();
     var data = await fetchJson("/api/version?home=" + Date.now(), { cache: "no-store" });
     homeVersion = data && /^\d{4,}$/.test(data.latest) ? String(data.latest) : "";
     homeLoading = false;
-    if (drawerHome) paintDrawerContent();
+    if (drawerHome) syncHomeControls();
   }
   function openHomeDrawer() {
-    if (newsSelection) stopNews();
-    drawerAI = false;
-    drawerNews = "";
-    clearDrawerPlacement();
-    if ($("sn-sheet").classList.contains("on")) closeSheet();
-    drawerHome = !drawerHome;
+    var opening = !drawerHome;
+    resetMapDrawer();
+    drawerHome = opening;
     $("logo").setAttribute("aria-expanded", String(drawerHome));
     paintDrawerContent();
     $("sheet").scrollTop = 0;
@@ -6118,17 +6756,16 @@
         var v = inp && inp.value;
         if (inp) inp.value = "";
         var command=String(v || "").trim();
+        var newsCommand=command.match(/^\/?news(?:\s+|:\s*)(.+)$/i);
+        if (newsCommand) { researchNews(newsCommand[1]); return; }
         switch(command.toLowerCase().replace(/^\//,"")) {
           case "": break;
           case "help": case "commands":
             showDrawerPlacement("Crawler and system commands","<p>Scan nearby · Menu · Orders · News · Home</p><p>Enter a vendor name or product to search.</p>");break;
-          case "scan": case "scan nearby": case "nearby":
-            discoveryUntil=0;
-            if(cityOn && map) discoverNearby(map.getCenter());
-            else locate(function(pt){openCity(pt);});
-            break;
+          case "scan": case "scan nearby": case "scan nearby shops": case "scan shops": case "nearby":
+            scanNearbyShops(); break;
           case "menu": if(vendor) openVendor(vendor); else showDrawerPlacement("Menu","<p>Select a vendor on the map.</p>");break;
-          case "orders": openJobs();break;
+          case "orders": if(checkoutAccount()) openDispatchOrders(); else needLogin("Sign in to see delivery orders.");break;
           case "news": openNewsDesk("events");break;
           case "home": openHomeDrawer();break;
           default: hunt(command);
@@ -6222,7 +6859,7 @@
       }
     });
   }
-  var radarAnchor, radarExpanded=false, radarHeading=null, radarRows=[], gamePoints=[], gameRoom=null;
+  var radarAnchor, radarExpanded=false, radarHeading=null, radarRows=[];
   function radarOrigin() { return here || (cityOn && map ? map.getCenter() : view && globeHit(view.cx,view.cy,cam)); }
   function radarBearing(a,b) {
     var rad=Math.PI/180, delta=(b.lng-a.lng)*rad;
@@ -6241,7 +6878,6 @@
     } else if(view) {
       radarTargets().filter(p=>!p.clip && project(p.lat,p.lng,cam)).forEach(p=>pts.push({...p,name:p.label}));
     }
-    gamePoints.forEach(p=>pts.push({...p,name:p.team+" · "+p.label+" ("+p.kind+")"}));
     radarRows=pts.map(p=>({...p,km:haversineKm(origin,p),angle:radarBearing(origin,p)-(radarHeading || 0)})).sort((a,b)=>a.km-b.km);
     var range=Math.max(0.1,...radarRows.map(p=>p.km));
     blips.innerHTML=radarRows.map(p=>{
@@ -6258,6 +6894,7 @@
     if(value!==null) radarHeading=(value+(screen.orientation?.angle || 0)+360)%360;
   }
   async function toggleRadar() {
+    if (!radarExpanded) resetMapDrawer();
     radarExpanded=!radarExpanded;
     $("sn-radar").setAttribute("aria-expanded",String(radarExpanded));
     if(!radarExpanded) {
@@ -6283,35 +6920,6 @@
         window.addEventListener("deviceorientation",compassReading);
       }
     } catch {}
-  }
-  async function gameRequest(kind,marker) {
-    var form=$("radar-game-form"), status=$("radar-game-status");
-    if(!form || !checkoutAccount()) {if(status) status.textContent="Sign in to join a game."; return;}
-    var fields=form.elements, pt=marker==="drone" && cityOn && map ? map.getCenter() : here;
-    if(kind!=="radar-leave" && !pt) {status.textContent="Use GPS to set your location first.";return;}
-    if(kind!=="radar-leave" && !form.reportValidity()) return;
-    var params={room:fields.room.value,team:fields.team.value,label:fields.label.value,nearby:fields.nearby.checked,discoverable:fields.discoverable.checked};
-    var account=checkoutAccount(), data=await listingAction({...params,kind,marker,lat:pt?.lat,lng:pt?.lng});
-    if(account!==checkoutAccount() || !form.isConnected) return;
-    if(!data?.ok){status.textContent="Game service unavailable.";return;}
-    gameRoom=kind==="radar-leave"?null:{...params,account};
-    gamePoints=data.points || [];
-    status.textContent=kind==="radar-leave"?"Left game.":gamePoints.length+" shared game pins.";
-    syncRadarHud();
-  }
-  async function refreshGamePins() {
-    var room=gameRoom;
-    if(!radarExpanded || document.hidden || !room || !here || room.account!==checkoutAccount()) return;
-    var data=await listingAction({...room,kind:"radar-list",lat:here.lat,lng:here.lng});
-    if(gameRoom===room && room.account===checkoutAccount()) {gamePoints=data?.points || [];syncRadarHud();}
-  }
-  function showRadarGame() {
-    var el=$("radar-game");if(!el)return;
-    el.innerHTML='<form id="radar-game-form"><label>Game code (share with friends)<input class="field" name="room" minlength="8" maxlength="80" required></label><label>Team<input class="field" name="team" required maxlength="40"></label><label>Player or drone name<input class="field" name="label" required maxlength="60"></label><label><input type="checkbox" name="discoverable"> Let nearby teams see this pin for 15 minutes</label><label><input type="checkbox" name="nearby"> Show nearby public game pins</label><button type="button" class="sheet-go" data-act="game-player">Share my GPS pin</button><button type="button" class="sheet-go" data-act="game-drone">Share my drone pin at city map center</button><button type="button" class="sheet-go" data-act="game-list">Find teams</button><button type="button" class="sheet-go" data-act="game-leave">Leave game</button><p id="radar-game-status" role="status"></p></form>';
-    var f=$("radar-game-form"); f.onsubmit=e=>e.preventDefault();
-    if(gameRoom?.account===checkoutAccount()) for(var key of ["room","team","label","nearby","discoverable"]) {
-      if(typeof gameRoom[key]==="boolean") f.elements[key].checked=gameRoom[key];else f.elements[key].value=gameRoom[key];
-    }
   }
   function clearCityRadar() {
     if (!map) { cityRadarLayers = []; return; }
@@ -6348,11 +6956,15 @@
   }
 
   function bindChrome() {
+    applyMapBrightness();
+    syncHomeControls();
+    $("sn-brightness").onclick=()=>toggleQuickSlider("sn-brightness","sn-brightness-panel");
     document.addEventListener("input",function(e){
       if(e.target.id!=="map-brightness")return;
-      localStorage.setItem("sn:map-brightness",e.target.value);
-      $("brightness-value").textContent=e.target.value+"%";
-      applyMapTone($("city"));
+      mapBrightness = Number(e.target.value);
+      try { localStorage.setItem("sn:map-brightness", mapBrightness); } catch (e) {}
+      applyMapBrightness();
+      syncHomeControls();
     });
     bindGps();
     bindLogo();
@@ -6438,21 +7050,26 @@
       }, true);
     }
     document.addEventListener("click", function (e) {
+      if (e.target.closest("#sn-burger,#sn-pending-orders,#sn-money,#gps,#sn-me,#sn-support,#sn-view,#sn-view-out")) {
+        resetMapDrawer();
+        setDrawerHeight(collapsedDrawerH());
+      }
+    },true);
+    document.addEventListener("click", function (e) {
+      if (e.target.closest("[data-workspace]")) {
+        workspace.click(e,window.SNAuth?.activeRoles() || {},window.SNAuth?.user(),role=>SNAuth.toggleRole(role));
+        return;
+      }
       var t = e.target && e.target.closest ? e.target.closest("[data-act]") : e.target;
       var act = t && t.getAttribute && t.getAttribute("data-act");
       if (!act) return;
       var id = t.getAttribute("data-id");
       var i = Number(t.getAttribute("data-i"));
-      if(act==="radar-game") showRadarGame();
       if(act==="radar-route") {
         var dest={lat:Number(t.dataset.lat),lng:Number(t.dataset.lng)};
         if(!here) locate(pt=>{land(pt);drawRoute(pt,dest);});
         else {if(!cityOn) openCity(here);drawRoute(here,dest);}
       }
-      if(act==="game-player") gameRequest("radar-share","player");
-      if(act==="game-drone") {if(cityOn) gameRequest("radar-share","drone");else $("radar-game-status").textContent="Open the city map and center it on your drone first.";}
-      if(act==="game-list") gameRequest("radar-list");
-      if(act==="game-leave") gameRequest("radar-leave");
       if (act === "hide") { closeJobs(); setDrawerHeight(collapsedDrawerH()); paintDrawerContent(); }
       if (act === "open-architect") { openArchitectAt(listPt); }
       if (act === "vendor-confirm-order") { vendorConfirmOrder(id); }
@@ -6478,22 +7095,37 @@
         if (clip) openNews(Object.assign({},clip,{button:t}));
       }
       if (act === "news-desk") openNewsDesk(id);
+      if (act === "news-research") researchNews(t.dataset.topic);
+      if (act === "news-refresh") {
+        if (newsQuery) researchNews(newsQuery);
+        else refreshNewsDesk(drawerNews || "events",true);
+      }
       if (act === "news-desk-close") {
         drawerNews = "";
         paintDrawerContent();
         setDrawerHeight(collapsedDrawerH());
       }
       if (act === "home-close") openHomeDrawer();
-      if (act === "dispatch-pickup" || act === "dispatch-complete" || act === "dispatch-collect") {
+      if (act === "nearby-shop") {
+        var nearbyShop = nearbyScanResults.find(shop=>String(shop.id)===id);
+        if (nearbyShop) openVendor(nearbyShop);
+      }
+      if (["dispatch-pickup","dispatch-complete","dispatch-collect","dispatch-retry_delivery"].includes(act)) {
         t.disabled=true;
-        dispatchRequest(act.slice("dispatch-".length),{id:id}).then(function(result){
+        submitDeliveryTransition(act.slice("dispatch-".length),{id:id}).then(function(result){
           if (!result.ok) {t.disabled=false;say(result.error || "Please retry.");return;}
           if(act==="dispatch-pickup") {dismissDrawerPlacement();say("Pickup order confirmed.");}
           displayDispatch(result);
         });
       }
       if (act==="hide-active-offer"){hiddenOfferId=offerActiveId;paintDrawerContent();}
-      if (act === "track-order") {if(id===offerActiveId){hiddenOfferId=null;paintDrawerContent();}openTrackedOrder(id);}
+      if (act === "track-order") openTrackedOrder(id);
+      if (act === "map-order-peer") {
+        var order = trackedOrders.find(row=>row.id===id) || (inspectedOrder?.id===id ? inspectedOrder : null);
+        var label={vendor:"Vendor",driver:"Delivery driver",buyer:"Customer"}[t.dataset.role];
+        if (order && label) openOrderPeer(order,order[t.dataset.role+"_account"],label,'<p>'+escHtml(trackingText(order))+'</p>');
+      }
+      if (act === "correct-map-listing" && drawerProfile?.actor) workspace.openCorrection(drawerProfile.actor);
       if (act === "hold-open") openOrderHolds(id);
       if (act === "hold-vote") {
         t.disabled=true;
@@ -6503,15 +7135,6 @@
         });
       }
       if (act === "home-account" && window.SNAuth && SNAuth.open) SNAuth.open();
-      if (act === "owner-role" && drawerProfile && isRoleOwner()) {
-        t.disabled=true;
-        fetchOwnerProfile(drawerProfile.actor,t.dataset.role,t.getAttribute("aria-pressed")!=="true");
-      }
-      if (act === "home-role" && window.SNAuth && SNAuth.toggleRole) {
-        SNAuth.toggleRole(t.getAttribute("data-role"));
-        refreshDispatch();
-        openOwnProfile();
-      }
       if (act === "route-pref" && checkoutAccount() && Object.hasOwn(routeOptions,id)) {
         var prefs = routePreferences();
         prefs[id] = !prefs[id];
@@ -6576,17 +7199,37 @@
         var previous=act==="editor-edit-item"?vendor.menu[i]:null;
         $("editor-item")?.remove();
         var anchor=t.closest(".profile-menu-item") || t.closest(".vendor-menu-controls") || t;
-        anchor.insertAdjacentHTML("afterend",'<form id="editor-item" class="test-form"><label>Name<input class="field" name="product" required maxlength="80"></label><label>Price in euros<input class="field" name="price" type="number" min=".01" max="9999.99" step=".01" required></label><label>Stock<input class="field" name="stock" type="number" min="0" max="99999" value="1" required></label><button class="sheet-go">Save item</button><p role="status"></p></form>');
+        anchor.insertAdjacentHTML("afterend",'<form id="editor-item" class="test-form"><label>Name<input class="field" name="product" required maxlength="80"></label><label>Description<textarea class="field" name="note" maxlength="300"></textarea></label><label>Preview picture<input class="field" name="image" type="file" accept="image/*"></label>' + offerTypeSelect(previous?.offer_type) +
+          '<label>Price (AV€)<input class="field" name="price" type="number" min=".01" max="9999.99" step=".01" required></label><label>Stock<input class="field" name="stock" type="number" min="0" max="99999" value="1" required></label><fieldset><legend>Available days</legend>' +
+          ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"].map((day,idx)=>'<label><input type="checkbox" name="day" value="'+idx+'" checked> '+day+'</label>').join(" ") +
+          '</fieldset><label>From<input class="field" type="time" name="from"></label><label>Until<input class="field" type="time" name="until"></label><button class="sheet-go">Save item</button><p role="status"></p></form>');
         $("editor-item").scrollIntoView({block:"nearest"});
-        if(previous){var fields=$("editor-item").elements;fields.product.value=previous.name;fields.price.value=previous.price;fields.stock.value=previous.quantity ?? 99;}
+                if(previous) {
+          var fields=$("editor-item").elements;
+          fields.product.value=previous.name;fields.price.value=previous.price;fields.stock.value=previous.quantity ?? 99;
+          fields.note.value=previous.note || "";
+          fields.from.value=previous.from || "";fields.until.value=previous.until || "";
+          Array.from(fields.day).forEach(day=>{day.checked=!previous.days || previous.days.includes(Number(day.value));});
+        }
         $("editor-item").onsubmit=async function(e) {
           e.preventDefault();
           var form=e.currentTarget, submit=form.querySelector("button");
           if (submit.disabled) return;
           submit.disabled=true;
-          var item=Object.assign({note:"",category:"",photo:""},previous,{name:form.elements.product.value,price:Number(form.elements.price.value),quantity:Number(form.elements.stock.value)});
+          var fields=form.elements, days=new FormData(form).getAll("day").map(Number);
+          if (!days.length || !!fields.from.value !== !!fields.until.value) {
+            submit.disabled=false;
+            form.querySelector("p").textContent="Select days and fill both times, or leave both times blank for all day.";
+            return;
+          }
+          var photo;
+          try {photo=await menuPhoto(fields.image.files[0]) || previous?.photo || "";}
+          catch (error) {submit.disabled=false;form.querySelector("p").textContent=error.message;return;}
+          if (!form.isConnected || selectedShop!==vendor) return;
+          var item=Object.assign({category:""},previous,{name:fields.product.value,price:Number(fields.price.value),quantity:Number(fields.stock.value),
+            note:fields.note.value,photo,offer_type:fields.offer_type.value,from:fields.from.value,until:fields.until.value,days});
           var response=await fetchJson("/api/vendor-menu?vendor="+encodeURIComponent(selectedShop.id),{method:"POST",headers:{Authorization:"Bearer "+authToken(),"Content-Type":"application/json"},body:JSON.stringify({items:[item],index:previous?i:null,previous:previous})});
-          if(response?.items && vendor===selectedShop){vendor.menu=response.items;vendor.menuStored=true;cart.items={};form.remove();renderVendorShop();}
+          if(response?.items && vendor===selectedShop){vendor.menu=response.items;vendor.menuStored=true;cart.items={};form.remove();refreshPublicOffers();renderVendorShop();}
           else {submit.disabled=false;form.querySelector("p").textContent="Could not save item.";}
         };
       }
@@ -6610,21 +7253,33 @@
           form.querySelector("p").textContent=result?.ok?"Submitted for review.":"Submission unavailable.";
         };
       }
-      if (act === "map-dark" || act === "map-light") { localStorage.setItem("sn:dark-map",act==="map-dark"?"1":"0"); setStreetLayer(); paintDrawerContent(); }
-      if (act === "install-app") {
-        if (installEvent) { installEvent.prompt(); installEvent = null; }
-        else { homeStatus = "Use your browser menu to install SpaceNet or add it to your home screen."; paintDrawerContent(); }
-      }
       if (act === "home-update") hardReset();
-      if (act === "home-clear-cache") {
-        homeStatus = "Clearing SpaceNet cache…";
-        paintDrawerContent();
-        clearSpaceNetCache().then(function () {
-          homeStatus = "SpaceNet cache cleared.";
-        }).catch(function () {
-          homeStatus = "SpaceNet cache could not be cleared.";
-        }).then(paintDrawerContent);
+      if (act === "home-install") openDeviceHub();
+      if (act === "install-dismiss") {$("sn-install-entry").hidden=true;}
+      if (act === "install-container") promptInstall();
+      if (act === "home-device") openDeviceSettings(id);
+      if (act === "home-resources") $("sn-resources").click();
+      if (act === "home-news") {
+        openNewsDesk("events");
+        $("sheet").focus({preventScroll:true});
       }
+      if (act === "latest-offers") openPublicOffers();
+      if (act === "open-public-offer") {
+        var offer=publicOffers.find(row=>row.id===id);
+        if (offer) visitWorkspaceVendor({id:offer.vendor_ref,name:offer.vendor_name,lat:offer.lat,lng:offer.lng});
+      }
+      if (act === "map-pin-settings") openPinSettings();
+      if (act === "owner-gps-share") {
+        locate(async point=>{
+          var reply=await listingAction({kind:"fleet-client-position",position:point});
+          say(reply?.ok?"Location shared with the owner for up to 20 minutes.":"Location sharing was unavailable.");
+          if (reply?.ok) refreshFleetMap(true);
+        });
+      }
+      if (act === "owner-gps-hide") listingAction({kind:"fleet-hide-client"}).then(result=>{
+        say(result?.ok?"Stopped sharing your current location.":"Could not stop sharing. Try again.");
+        refreshFleetMap(true);
+      });
       if (act === "placement-close") dismissDrawerPlacement();
       if (drawerProfile && (act === "profile-orders" || act === "profile-page" || act === "profile-main")) {
         loadProfileOrders(drawerProfile.actor, act !== "profile-main", i);
@@ -6633,8 +7288,8 @@
       if (act === "checkout-driver" && SNAuth.user()?.roles?.some(role=>["admin","owner","super_admin"].includes(role))) {
         locate(function(point) {
           listPt=point; placeTestPin("driver"); dispatchFix=point;
-          if (!SNAuth.activeRoles().driver) SNAuth.toggleRole("driver");
-          showDrawerPlacement("Delivery driver",'<p>'+ (offersArmed() ? "Checking for nearby orders." : "Hold power for three seconds to receive the order.")+'</p>');
+          if (!enableDeliveryRole()) return;
+          showDrawerPlacement("Delivery driver",'<p>'+ (offersArmed() ? "Checking for nearby orders." : "Turn Power on to receive the order.")+'</p>');
           refreshDispatch();
         });
       }
@@ -6647,8 +7302,7 @@
       }
       if (act === "profile-jump") jumpToProfileSection(id);
       if (act === "profile-close") {
-        drawerProfile = null;
-        paintDrawerContent();
+        resetMapDrawer();
         $("sheet").scrollTop = 0;
         setDrawerHeight(collapsedDrawerH());
       }
@@ -6678,13 +7332,14 @@
         var owner=checkoutAccount(), field=t.closest("fieldset");
         if(!navigator.geolocation){orderGuidance("GPS unavailable. Place a delivery pin on the map.");return;}
         t.disabled=true;
-        navigator.geolocation.getCurrentPosition(pos=>{
+        var useCheckoutLocation = point => {
           if(!field.isConnected || field.disabled || checkoutAccount()!==owner) return;
-          var pt={lat:pos.coords.latitude,lng:pos.coords.longitude};
-          if(driverAvailable()) dispatchFix=pt;
-          nameDestination(pt,"Current GPS location");
-        },()=>{t.disabled=false;orderGuidance("Location unavailable. Allow location access or place a pin.");},
-        {enableHighAccuracy:true,timeout:10000,maximumAge:5000});
+          nameDestination(point,"Current GPS location");
+        };
+        if (recentGpsFix && Date.now()-gpsFixAt < 30000) useCheckoutLocation(recentGpsFix);
+        else navigator.geolocation.getCurrentPosition(pos=>useCheckoutLocation(recordGpsFix(pos.coords)),
+          ()=>{t.disabled=false;orderGuidance("Location unavailable. Allow location access or place a pin.");},
+          {enableHighAccuracy:true,timeout:10000,maximumAge:5000});
       }
       if (act === "checkout-new-client") beginDestinationPick();
       if (act === "checkout-cancel-client") { endDestinationPick(); resumeCheckout(); }
@@ -6725,16 +7380,17 @@
         function usePosition(point, gps) {
           if (checkoutAccount() !== account || !point) return;
           selectedDriverPin = gps ? null : {lat:point.lat,lng:point.lng,accountId:account};
+          recoveryWrite("driver-pin",account,selectedDriverPin);
           if (gps) { dispatchFix=point; ensureDriverGps(); }
-          if (!SNAuth.activeRoles().driver) SNAuth.toggleRole("driver");
-          showDrawerPlacement("Delivery driver", '<p>'+ (offersArmed() ? "Ready for nearby orders." : "Hold the power button for three seconds to receive nearby orders.")+'</p>');
+          if (!enableDeliveryRole()) return;
+          showDrawerPlacement("Delivery driver", '<p>'+ (offersArmed() ? "Ready for nearby orders." : "Turn power on to receive nearby orders.")+'</p>');
           refreshDispatch();
         }
         if (act === "driver-current") locate(point=>usePosition(point,true));
         else usePosition(loadTestPins().find(pin=>pin.id===id && pin.role==="driver" && (!pin.accountId || pin.accountId===account)),false);
       }
       if (act === "enable-delivery" && checkoutAccount()) {
-        if (!SNAuth.activeRoles().driver) SNAuth.toggleRole("driver");
+        if (!enableDeliveryRole()) return;
         ensureDriverGps();
         $("sn-pending-orders").click();
         refreshDispatch();
@@ -6823,6 +7479,7 @@
         var qty = Math.max(0, Math.min(99, item.quantity, cartQty(i) + (act === "qty-minus" ? -1 : 1)));
         if (qty) cart.items[i] = qty;
         else delete cart.items[i];
+        saveCheckoutDraft();
         if (t.hasAttribute("data-order") && cartSubtotal()) openOrderScreen();
         else renderVendorShop();
       }
@@ -6946,10 +7603,931 @@
   function drawSky() {}
   function bindSky() {}
 
+  function createMapWorkspace({ request, account, escape, formatDate, openDrawer, openPeer, openAccount, refreshAccount, pickPoint, locate, showVendor, showOrder, updateVendor }) {
+    var conversation = null;
+    var roleState = null;
+    var call = null;
+    var callBusy = false;
+    var incoming = [];
+    var incomingBusy = false;
+    var recording = null;
+    var callPanel = document.getElementById("sn-map-call");
+    var labels = { vendor: "Vendor", driver: "Delivery driver", ambassador: "Ambassador", owner: "Owner", support: "Support" };
+    var finishStates = ["declined", "ended", "failed", "missed"];
+
+    function button(text, action, data) {
+      return '<button class="sheet-go" type="button" data-workspace="' + action + '"' +
+        (data ? ' data-value="' + escape(data) + '"' : "") + ">" + escape(text) + "</button>";
+    }
+
+    function section(target, name) {
+      if (!target) return "";
+      if (!account()) return '<section class="profile-section"><h3>Messaging</h3>' + button("Sign in to message", "account") + "</section>";
+      return '<section class="profile-section" id="map-conversation" data-peer="' + escape(target.peer || "") +
+        '" data-vendor="' + escape(target.vendor || "") + '" data-name="' + escape(name || "") +
+        '"><h3>Messages and calls</h3><p class="note" role="status">Loading conversation…</p>' +
+        '<button type="button" class="sheet-go" hidden data-workspace="older">Earlier activity</button>' +
+        '<div class="map-chat-history" role="log"></div><div class="map-chat-controls" hidden>' +
+        button("Voice call", "call-start", "voice") + button("Video call", "call-start", "video") + button("Record voice message", "record") +
+        '<form data-workspace-form="message"><label>Message<textarea name="text" class="field" maxlength="1000" required></textarea></label>' +
+        '<button type="submit" class="sheet-go primary">Send message</button></form></div></section>';
+    }
+
+    function conversationRoot() { return document.getElementById("map-conversation"); }
+
+    function resetConversation() {
+      if (recording) stopRecording(false);
+      conversation = null;
+    }
+
+    function syncConversation() {
+      var root = conversationRoot();
+      if (!root || !account()) { resetConversation(); return; }
+      if (conversation?.account === account() && conversation.root === root) return;
+      var key = (root.dataset.vendor || root.dataset.peer) + ":" + account();
+      if (conversation?.key === key) {
+        conversation.root = root;
+        root.querySelector("textarea").value = conversation.draft || "";
+        paintConversation(conversation);
+        return;
+      }
+      resetConversation();
+      conversation = { root, key, account: account(), rows: new Map(), draft: "", status: "Loading conversation…",
+        target: root.dataset.vendor ? { vendor: root.dataset.vendor } : { peer: root.dataset.peer } };
+      loadConversation();
+    }
+
+    function paintConversation(current) {
+      if (conversation !== current || !current.root.isConnected) return;
+      var box = current.root;
+      var rows = [...current.rows.values()].sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at) || a.id.localeCompare(b.id));
+      var html = rows.map(function (row) {
+        var when = '<time datetime="' + escape(row.created_at) + '">' + escape(formatDate(row.created_at)) + "</time>";
+        var title = row.outgoing ? "You" : box.dataset.name || "Received";
+        var body = row.kind === "voice" ? button("Play voice message", "voice-read", row.id) :
+          row.kind === "call" ? escape((row.mode === "video" ? "Video" : "Voice") + " call · " + row.state +
+            (row.ended_at ? " · " + formatDate(row.ended_at) : "")) : escape(row.body);
+        return '<div class="profile-entry"><b>' + escape(title) + "</b> " + when + "<p>" + body + "</p></div>";
+      }).join("") || (current.linked ? '<p class="note">No messages or calls yet.</p>' : "");
+      var log = box.querySelector('[role="log"]');
+      if (log.dataset.content !== html) { log.innerHTML = html; log.dataset.content = html; }
+      box.querySelector('[role="status"]').textContent = current.status || "";
+      box.querySelector(".map-chat-controls").hidden = !current.linked;
+      box.querySelector('[data-workspace="older"]').hidden = !current.more;
+    }
+
+    async function loadConversation(action, fields, older) {
+      var current = conversation;
+      if (!current || current.account !== account()) return false;
+      if (current.busy) {
+        if (!action || older) return false;
+        await current.busy;
+        if (current !== conversation) return false;
+      }
+      var release;
+      current.busy = new Promise(resolve=>{release=resolve;});
+      var oldest = older && [...current.rows.values()].sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at) || a.id.localeCompare(b.id))[0];
+      try {
+        var data = await request({ kind: action || "map-conversation", ...current.target, ...fields,
+          ...(oldest ? { before: oldest.created_at, before_id: oldest.id } : {}) });
+        if (current !== conversation) return false;
+        current.linked = data?.linked === true || (!data?.ok && current.linked);
+        current.status = !data?.ok ? "Could not sync. Try again." : data.linked ? "" :
+          current.target.vendor ? "This listing has no connected vendor account." : "Messaging is available to connected accounts.";
+        if (data?.rows) {
+          data.rows.forEach(row => current.rows.set(row.id, row));
+          if (older || current.more === undefined) current.more = data.rows.length >= 50;
+        }
+        paintConversation(current);
+        return !!data?.linked;
+      } finally { current.busy = null; release(); }
+    }
+
+    async function readVoice(control) {
+      var current = conversation;
+      control.disabled = true;
+      var result = await request({ kind: "map-voice-read", ...current.target, id: control.dataset.value });
+      if (conversation !== current) return;
+      if (!result?.media || !/^data:audio\/(webm|ogg|mp4|aac|mpeg)(;codecs=[\w.-]+)?;base64,/.test(result.media)) {
+        control.disabled = false;
+        current.status = "Could not load this recording.";
+        paintConversation(current);
+        return;
+      }
+      var audio = document.createElement("audio");
+      audio.controls = true;
+      audio.src = result.media;
+      control.replaceWith(audio);
+      audio.play().catch(() => {});
+    }
+
+    function stopRecording(send) {
+      if (!recording) return;
+      var active = recording;
+      clearTimeout(active.timer);
+      recording = null;
+      active.send = send;
+      if (active.recorder.state !== "inactive") active.recorder.stop();
+      active.control.textContent = "Record voice message";
+    }
+
+    async function startRecording(control) {
+      if (recording) { stopRecording(true); return; }
+      var current = conversation;
+      control.disabled = true;
+      var stream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        if (current !== conversation) { stream.getTracks().forEach(track => track.stop()); return; }
+        var mime = ["audio/webm;codecs=opus", "audio/ogg;codecs=opus", "audio/mp4"].find(type => MediaRecorder.isTypeSupported(type));
+        var recorder = new MediaRecorder(stream, { ...(mime ? { mimeType: mime } : {}), audioBitsPerSecond: 32000 });
+        var active = { recorder, control, chunks: [] };
+        recorder.ondataavailable = e => { if (e.data.size) active.chunks.push(e.data); };
+        recorder.onstop = function () {
+          stream.getTracks().forEach(track => track.stop());
+          if (!active.send || current !== conversation) return;
+          var blob = new Blob(active.chunks, { type: recorder.mimeType.split(";")[0] });
+          if (blob.size < 25 || blob.size > 475000) {
+            current.status = "Record a shorter voice message and try again.";
+            paintConversation(current);
+            return;
+          }
+          var reader = new FileReader();
+          reader.onload = async function () {
+            if (current === conversation) await loadConversation("map-voice", { media: reader.result });
+          };
+          reader.readAsDataURL(blob);
+        };
+        recorder.start();
+        active.timer = setTimeout(() => stopRecording(true), 25000);
+        recording = active;
+        control.textContent = "Stop and send";
+        current.status = "Recording · up to 25 seconds";
+        paintConversation(current);
+      } catch {
+        stream?.getTracks().forEach(track => track.stop());
+        current.status = "Microphone unavailable. Check browser permission.";
+        paintConversation(current);
+      } finally { control.disabled = false; }
+    }
+
+    function callMessage(message) {
+      callPanel.querySelector('[role="status"]').textContent = message || "";
+    }
+
+    function paintCallPanel() {
+      var controls = callPanel.querySelector(".map-call-actions");
+      callPanel.hidden = !call && !incoming.length;
+      if (call) {
+        controls.innerHTML = button("End call", "call-end");
+        var video = callPanel.querySelector("video");
+        video.hidden = call.mode !== "video";
+        if (call.remote && video.srcObject !== call.remote) video.srcObject = call.remote;
+        var audio = callPanel.querySelector("audio");
+        if (call.remote && call.mode === "voice" && audio.srcObject !== call.remote) audio.srcObject = call.remote;
+      } else {
+        callPanel.querySelector("video").hidden = true;
+        controls.innerHTML = incoming.map(row => "<p>" + escape(row.name) + " · " + escape(row.mode) + " call " +
+          button("Answer", "call-answer", row.id) + button("Decline", "call-decline", row.id) + "</p>").join("");
+        callMessage("");
+      }
+    }
+
+    function endLocalCall() {
+      var active = call;
+      call = null;
+      if (!active) return;
+      active.stream?.getTracks().forEach(track => track.stop());
+      active.pc.close();
+      ["video", "audio"].forEach(tag => { callPanel.querySelector(tag).srcObject = null; });
+      paintCallPanel();
+      loadConversation();
+    }
+
+    async function endCall(failed) {
+      var id = call?.id;
+      endLocalCall();
+      if (id) await request({ kind: "map-call-end", id, failed: !!failed });
+      loadConversation();
+    }
+
+    async function createPeer(mode, id) {
+      var current = account(), stream;
+      var config = await request({ kind: "map-call-config" });
+      if (current !== account()) throw Error("Account changed");
+      var iceServers = config?.iceServers?.length ? config.iceServers : [{ urls: "stun:stun.l.google.com:19302" }];
+      var pc = new RTCPeerConnection({ iceServers });
+      try { stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: mode === "video" }); }
+      catch (error) { pc.close(); throw error; }
+      if (current !== account()) { stream.getTracks().forEach(track => track.stop()); pc.close(); throw Error("Account changed"); }
+      var active = { pc, stream, mode, id, account: current };
+      call = active;
+      stream.getTracks().forEach(track => pc.addTrack(track, stream));
+      pc.ontrack = function (e) {
+        active.remote = e.streams[0];
+        if (active === call) paintCallPanel();
+      };
+      pc.onconnectionstatechange = function () {
+        if (active !== call) return;
+        if (pc.connectionState === "connected") {
+          callMessage(mode === "video" ? "Video call connected" : "Voice call connected");
+          if (active.id) request({ kind: "map-call-connect", id: active.id });
+        } else if (pc.connectionState === "failed") endCall(true);
+        else if (pc.connectionState === "disconnected") callMessage("Connection interrupted…");
+      };
+      paintCallPanel();
+      return active;
+    }
+
+    async function localSdp(pc, description) {
+      await pc.setLocalDescription(description);
+      if (pc.iceGatheringState !== "complete") await new Promise(function (resolve) {
+        var timer = setTimeout(done,7000);
+        function done() { clearTimeout(timer); pc.removeEventListener("icegatheringstatechange", changed); resolve(); }
+        function changed() { if (pc.iceGatheringState === "complete") done(); }
+        pc.addEventListener("icegatheringstatechange", changed);
+      });
+      var sdp = pc.localDescription.sdp;
+      if (!/^a=candidate:/m.test(sdp)) throw Error("call_relay_unavailable");
+      return sdp;
+    }
+
+    async function startCall(mode, invitation) {
+      if (call || callBusy || !account() || (!invitation && !conversation?.linked)) return;
+      callBusy = true;
+      var target = conversation?.target;
+      var active;
+      try {
+        var pending;
+        if (invitation) {
+          pending = (await request({ kind: "map-call-status", id: invitation }))?.call;
+          if (pending?.state !== "ringing") { await pollCalls(); return; }
+        }
+        active = await createPeer(pending?.mode || mode, pending?.id);
+        callMessage(pending ? "Connecting…" : "Preparing call…");
+        if (pending) {
+          incoming = incoming.filter(row => row.id !== invitation);
+          await active.pc.setRemoteDescription({ type: "offer", sdp: pending.offer });
+          active.remoteSet = true;
+          var answer = await localSdp(active.pc, await active.pc.createAnswer());
+          if (call !== active) return;
+          var accepted = await request({ kind: "map-call-answer", id: invitation, sdp: answer });
+          if (accepted?.call?.state !== "connecting") throw Error("Unable to answer");
+        } else {
+          var offer = await localSdp(active.pc, await active.pc.createOffer());
+          if (call !== active) return;
+          var placed = await request({ kind: "map-call-start", mode, sdp: offer, ...target });
+          if (!placed?.id) throw Error("Unable to start call");
+          active.id = placed.id;
+          if (call !== active) { await request({ kind: "map-call-end", id: active.id }); return; }
+          callMessage("Ringing…");
+        }
+      } catch (error) {
+        if (active === call) await endCall(true);
+        if (conversation) {
+          conversation.status = error.message === "call_relay_unavailable" ?
+            "No call connection is available on this network." :
+            "Could not connect. Check microphone and camera permissions and try again.";
+          paintConversation(conversation);
+        }
+      } finally { callBusy = false; }
+    }
+
+    async function pollCalls() {
+      var current = account();
+      if (!current) { incoming = []; endLocalCall(); paintCallPanel(); return; }
+      if (incomingBusy || callBusy) return;
+      incomingBusy = true;
+      try {
+        var active = call;
+        if (active?.id) {
+          var state = (await request({ kind: "map-call-status", id: active.id }))?.call;
+          if (active !== call) return;
+          if (!state) return;
+          if (finishStates.includes(state.state)) { endLocalCall(); return; }
+          if (state.answer && !active.remoteSet) {
+            await active.pc.setRemoteDescription({ type: "answer", sdp: state.answer });
+            active.remoteSet = true;
+            callMessage("Connecting…");
+          }
+          if (state.state === "connecting" && Date.now() - Date.parse(state.created_at) > 95000) await endCall(true);
+          return;
+        }
+        var data = await request({ kind: "map-calls-incoming" });
+        if (account() !== current || !data?.ok) return;
+        var previous = incoming.map(row => row.id).join(",");
+        incoming = data.rows || [];
+        if (incoming.map(row => row.id).join(",") !== previous) paintCallPanel();
+      } catch { if (call) await endCall(true); }
+      finally { incomingBusy = false; }
+    }
+
+    function rolesMarkup(active, person) {
+      var saved = roleState?.account === account() ? roleState : null;
+      return '<section class="profile-section"><h3>Roles</h3><div class="home-roles">' +
+        Object.entries(labels).map(function ([role,label]) {
+          var status = saved?.roles.find(row => row.role === role)?.state;
+          var subtitle = role === "vendor" ? saved?.vendor ? "Manage listing" : "Set up listing" :
+            role === "owner" ? active.owner || saved?.owner ? "Activity and approvals" : "Reserved" :
+            status === "requested" ? "Contract requested" : Object.hasOwn(active,role) ? active[role] ? "On duty" : "Off duty" : "Request contract";
+          return '<button type="button" class="sheet-go" data-workspace="role" data-value="' + role +
+            '"' + (role === "owner" && !(active.owner || active.admin || person.creator || saved?.owner) ? " disabled" : "") +
+            '><span>' + label + '</span><small>' + subtitle + "</small></button>";
+        }).join("") + "</div></section>";
+    }
+
+    async function loadRoles(force) {
+      var me = account();
+      if (!me || (!force && roleState?.account === me)) return;
+      roleState = { account: me, roles: [] };
+      var data = await request({ kind: "map-role-list" });
+      if (account() !== me || !data?.ok) return;
+      roleState = { ...data, account: me, roles: data.roles || [] };
+      if (document.querySelector(".drawer-profile [data-workspace=role]")) openAccount();
+    }
+
+    var contractLinks = '<p><a class="sheet-go" href="/downloads/spacenet-symfonitiko-parochis-ypiresion.txt" download>Greek service agreement draft</a> ' +
+      '<a class="sheet-go" href="https://docs.gov.gr/" target="_blank" rel="noopener">Greek digital signing service</a></p>';
+    function roleRequest(role, person) {
+      var existing = roleState?.account === account() && roleState.roles.find(row => row.role === role);
+      if (existing?.state === "approved") { refreshAccount(); return; }
+      if (existing?.state === "requested" && roleState.founder) {
+        openPeer({ peer: roleState.founder }, "SpaceNet owner", contractLinks);
+        return;
+      }
+      var prompt = { driver: "Service area, availability and vehicle type", ambassador: "Area, languages and proposed services",
+        support: "Availability, languages and support experience" }[role];
+      openDrawer(labels[role], contractLinks + '<form data-workspace-form="role" data-value="' + role + '">' +
+        '<label>Legal name<input class="field" name="name" required minlength="2" maxlength="120" value="' + escape(person.name || "") + '"></label>' +
+        '<label>Contact email or phone<input class="field" name="contact" required minlength="5" maxlength="200" value="' + escape(person.email || "") + '"></label>' +
+        '<label>' + prompt + '<textarea class="field" name="details" required minlength="10" maxlength="1200"></textarea></label>' +
+        '<button class="sheet-go primary">Message owner and request contract</button><p role="status"></p></form>');
+    }
+
+    async function supportDesk() {
+      if (!account()) { openAccount(); return; }
+      openDrawer("Support",'<div id="map-support-results"><p role="status">Loading support requests…</p></div>');
+      var root = document.getElementById("map-support-results"), me = account();
+      var reply = await request({ kind:"map-support-list" });
+      if (!root?.isConnected || me !== account()) return;
+      if (!reply?.ok) { root.textContent = "Support is unavailable. Try again."; return; }
+      root.innerHTML = '<form data-workspace-form="support"><label>Subject<input class="field" name="subject" minlength="5" maxlength="100" required></label>' +
+        '<label>How can we help?<textarea class="field" name="body" minlength="10" maxlength="1000" required></textarea></label>' +
+        '<button class="sheet-go primary">Request support</button><p role="status"></p></form>' +
+        '<h3>' + (reply.staff ? "Support queue" : "Your support requests") + '</h3>' +
+        (reply.cases.map(function (row) {
+          var peer = row.requester === me ? row.agent : row.requester;
+          return '<article class="profile-entry"><b>' + escape(row.subject) + '</b><p>' + escape(row.body) +
+            '</p><p class="note">' + escape(row.state + " · " + formatDate(row.created_at)) + '</p>' +
+            (reply.staff && row.state === "open" && row.requester !== me ? button("Accept request","support-claim",row.id) : "") +
+            (row.agent && peer && (row.requester === me || row.agent === me) ?
+              button("Open request","support-peer",JSON.stringify({peer,label:row.subject})) : "") +
+            (row.state !== "closed" && (row.requester === me || row.agent === me) ? button("Close request","support-close",row.id) : "") +
+            '</article>';
+        }).join("") || "<p>No support requests.</p>");
+    }
+
+    var vendorDraft = null;
+    function vendorFields(point) {
+      var draft = vendorDraft || {};
+      var field = (name, label, attrs) => '<label>' + label + '<input class="field" name="' + name + '" ' + attrs +
+        ' value="' + escape(draft[name] || "") + '"></label>';
+      return '<form data-workspace-form="vendor" data-lat="' + point.lat + '" data-lng="' + point.lng + '">' +
+        '<p class="note">Pin at ' + point.lat.toFixed(5) + ", " + point.lng.toFixed(5) + "</p>" +
+        button("Move pin", "vendor-capture") +
+        field("name", "Business name", "required minlength=2 maxlength=100") +
+        field("category", "Type of business", "required minlength=2 maxlength=60") +
+        field("phone", "Business phone", "type=tel required minlength=7 maxlength=35") +
+        field("website", "Website", "type=url maxlength=400") +
+        '<h3>First offer</h3>' + field("item", "Name", "required maxlength=80") + offerTypeSelect(draft.offer_type) +
+        field("note", "Description", "maxlength=300") + '<label>Preview picture<input name="image" type="file" accept="image/*"></label>' +
+        (draft.photo ? '<p class="note">Preview picture ready.</p>' : '') +
+        field("price", "Price (AV€)", 'type=number min=0.01 max=9999.99 step=0.01 required') +
+        '<fieldset><legend>Available days</legend>' + ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"].map((day,i)=>
+          '<label><input type="checkbox" name="days" value="' + i + '"' + (!draft.days || draft.days.includes(String(i)) ? " checked" : "") + '> ' + day + '</label>').join(" ") + '</fieldset>' +
+        field("from", "From", "type=time required") + field("until", "Until", "type=time required") +
+        '<button class="sheet-go primary">Publish listing</button><p role="status"></p></form>';
+    }
+
+    function getVendorPoint() {
+      openDrawer("Vendor location", '<p>Choose where you sell your products or services.</p>' +
+        button("Pick on the map", "vendor-pick") + button("Use current GPS location", "vendor-gps"));
+    }
+
+    async function vendorRole() {
+      var ref = roleState?.account === account() && roleState.vendor;
+      if (!ref) { vendorDraft = { from: "09:00", until: "17:00" }; getVendorPoint(); return; }
+      var data = await request({ kind: "map-vendor-location", vendor: ref });
+      if (data?.ok) showVendor(data.vendor);
+    }
+
+    function correctionFields(vendor, position, draft, status) {
+      var attrs = Object.entries({ id:vendor.id, lat:position.lat, lng:position.lng, category:vendor.category || "" })
+        .map(([k,v]) => ' data-' + k + '="' + escape(v) + '"').join("");
+      var fields = [["name","Business name",100],["phone","Phone",35],["website","Website URL",400],
+        ["email","Email",200],["street","Street address",250],["hours","Opening hours",200]];
+      return '<form data-workspace-form="correction"' + attrs + '><p class="note">Pin at ' + position.lat.toFixed(5) + ", " + position.lng.toFixed(5) + "</p>" +
+        button("Correct location on map", "correction-point") + fields.map(([key,label,max]) =>
+          '<label>' + label + '<input class="field" name="' + key + '" maxlength="' + max + '" value="' +
+          escape(draft[key] || "") + '"' + (key === "name" ? " required" : "") + '></label>').join("") +
+        '<button class="sheet-go primary">Save map correction</button><p role="status">' + escape(status || "") + '</p></form>';
+    }
+
+    function openCorrection(vendor) {
+      if (!account()) { openAccount(); return; }
+      openDrawer("Correct map listing", correctionFields(vendor,vendor,{...vendor,street:vendor.streetAddress}));
+    }
+
+    async function adminActivity(params) {
+      var me = account();
+      openDrawer("SpaceNet activity", '<div id="map-admin-results" role="status">Loading activity…</div>');
+      var root = document.getElementById("map-admin-results");
+      var data = await request({ kind: "map-admin-activity", ...params });
+      if (me !== account() || !root?.isConnected) return;
+      if (!data?.ok) { root.textContent = "Activity unavailable."; return; }
+      root.innerHTML = "<h3>Delivery activity</h3>" + data.orders.map(row =>
+        button((row.vendor?.name || "Order") + " · " + row.state + " · " + formatDate(row.created), "admin-order", row.id)).join("") +
+        (data.orders.length === 30 ? button("Older deliveries", "admin-older", JSON.stringify(data.orders.at(-1))) : "") +
+        '<h3>Accounts</h3><form data-workspace-form="accounts"><label>Find an account<input class="field" name="query" maxlength="100"></label><button class="sheet-go">Search</button></form>' +
+        data.accounts.map(row => "<p>" + escape(row.name) + " · " + (row.last_sign_in_at ? "Last sign-in " + escape(formatDate(row.last_sign_in_at)) : "No recorded sign-in") + "</p>").join("") +
+        "<h3>Contract requests</h3>" + (data.roles.map(row => '<article class="profile-entry"><b>' + escape(row.applicant + " · " + labels[row.role]) +
+          "</b><p>" + escape(row.contact + " · " + row.details) + "</p>" + (data.canApprove ?
+            button("Open conversation", "admin-peer", JSON.stringify({ peer: row.account, name: row.applicant })) +
+            '<form data-workspace-form="approve-role" data-account="' + escape(row.account) + '" data-role="' + escape(row.role) +
+            '"><label>Verified signed agreement reference<input class="field" name="reference" required minlength="6" maxlength="200"></label><button class="sheet-go">Approve role</button><p role="status"></p></form>' : "") +
+          "</article>").join("") || "<p>No pending requests.</p>") +
+        "<h3>Map corrections</h3>" + (data.corrections.map(row => '<article class="profile-entry"><b>' + escape(row.patch.name) + "</b><p>" +
+          escape([row.patch.street,row.patch.phone,row.patch.website,row.patch.email,row.patch.hours,row.patch.lat + ", " + row.patch.lng].filter(Boolean).join(" · ")) +
+          "</p>" + button("Approve correction", "approve-correction", row.id) + "</article>").join("") || "<p>No corrections to review.</p>");
+      if (data.support?.length) root.insertAdjacentHTML("beforeend","<h3>Support activity</h3>" + data.support.map(row =>
+        "<p>" + escape(row.subject + " · " + row.state + " · " + formatDate(row.created_at)) + "</p>").join(""));
+      root.adminOrders = data.orders;
+    }
+
+    async function submit(event) {
+      var form = event.target;
+      var action = form.dataset.workspaceForm;
+      if (!action) return;
+      event.preventDefault();
+      var data = new FormData(form), fields = Object.fromEntries(data);
+      var send = form.querySelector("button:not([type=button])");
+      var status = form.querySelector('[role="status"]');
+      if (send) send.disabled = true;
+      try {
+        if (action === "message") {
+          if (await loadConversation("map-message", { text: fields.text })) {
+            if (conversation) { conversation.draft = ""; conversation.root.querySelector("textarea").value = ""; }
+          }
+          return;
+        }
+        if (action === "accounts") { adminActivity({ account_query: fields.query }); return; }
+        var reply;
+        if (action === "support") {
+          reply = await request({ kind:"map-support-request", ...fields });
+          if (reply?.ok && form.isConnected) { supportDesk(); return; }
+        } else if (action === "role") {
+          reply = await request({ kind: "map-role-request", role: form.dataset.value, ...fields });
+          if (reply?.ok && form.isConnected) {
+            roleState = null;
+            openPeer({ peer: reply.peer }, "SpaceNet owner", contractLinks);
+          }
+        } else if (action === "vendor") {
+          var days = data.getAll("days").map(Number);
+          if (!days.length) { status.textContent = "Select at least one day."; return; }
+          var { item, note, image, price, from, until, offer_type, ...business } = fields;
+          var photo;
+          try {photo=await menuPhoto(image) || vendorDraft?.photo || "";}
+          catch (error) {status.textContent=error.message;return;}
+          if (!form.isConnected) return;
+          reply = await request({ kind: "map-vendor-save", ...business, lat: +form.dataset.lat, lng: +form.dataset.lng,
+            item: { name: item, note, photo, price, from, until, days, offer_type } });
+          if (reply?.ok) refreshPublicOffers();
+          if (reply?.vendor && form.isConnected) {
+            var saved = await request({ kind: "map-vendor-location", vendor: reply.vendor });
+            if (saved?.ok && form.isConnected) { roleState = null; showVendor({ ...saved.vendor, ...business }); }
+          }
+        } else if (action === "approve-role") {
+          reply = await request({ kind: "map-role-approve", role: form.dataset.role, account: form.dataset.account, reference: fields.reference });
+          if (reply?.ok && form.isConnected) { adminActivity(); return; }
+        } else if (action === "correction") {
+          var patch = { ...fields, lat: +form.dataset.lat, lng: +form.dataset.lng, category: form.dataset.category };
+          reply = await request({ kind: "map-correction", vendor: form.dataset.id, patch });
+          if (reply?.applied && form.isConnected) updateVendor({ ...patch, id: form.dataset.id });
+          if (status) status.textContent = reply?.applied ? "Correction applied." : reply?.ok ? "Correction saved for review." : "Could not save. Check the details and retry.";
+          return;
+        }
+        if (!reply?.ok && status) status.textContent = "Could not save. Check the details and retry.";
+      } finally { if (send) send.disabled = false; }
+    }
+
+    async function click(event, activeRoles, user, toggleRole) {
+      var control = event.target.closest("[data-workspace]");
+      if (!control) return;
+      var action = control.dataset.workspace, value = control.dataset.value;
+      if (action === "account") openAccount();
+      else if (action === "older") loadConversation(null, null, true);
+      else if (action === "record") startRecording(control);
+      else if (action === "voice-read") readVoice(control);
+      else if (action === "call-start") startCall(value);
+      else if (action === "call-answer") startCall(null, value);
+      else if (action === "call-end") endCall(false);
+      else if (action === "call-decline") { await request({ kind:"map-call-end", id:value }); pollCalls(); }
+      else if (action === "role") {
+        if (!user) { openAccount(); return; }
+        if (value === "owner") adminActivity();
+        else if (value === "vendor") vendorRole();
+        else if (value === "support" && Object.hasOwn(activeRoles,value)) supportDesk();
+        else if (Object.hasOwn(activeRoles,value)) { toggleRole(value); openAccount(); }
+        else roleRequest(value,user);
+      } else if (action === "vendor-capture") {
+        var form=control.form, data = new FormData(form);
+        try {
+          var photo=await menuPhoto(data.get("image")) || vendorDraft?.photo || "";
+          if (!form.isConnected) return;
+          vendorDraft = { ...Object.fromEntries(data), days: data.getAll("days"),photo };
+          getVendorPoint();
+        } catch (error) {form.querySelector('[role="status"]').textContent=error.message;}
+      } else if (action === "vendor-pick" || action === "vendor-gps") {
+        var finish = point => openDrawer("Set up vendor", vendorFields(point));
+        if (action === "vendor-pick") pickPoint("Tap the map to place your vendor",finish);
+        else locate(finish);
+      } else if (action === "correction-point") {
+        var form = control.form, data = Object.fromEntries(new FormData(form));
+        var vendor = { id: form.dataset.id, category: form.dataset.category };
+        pickPoint("Tap the corrected location", point => openDrawer("Correct map listing",correctionFields(vendor,point,data)));
+      } else if (action === "admin-order") {
+        var row = document.getElementById("map-admin-results")?.adminOrders.find(row => row.id === value);
+        if (row) showOrder(row);
+      } else if (action === "admin-older") {
+        var last = JSON.parse(value);
+        adminActivity({ before: last.created, before_id: last.id });
+      } else if (action === "admin-peer") {
+        var peer = JSON.parse(value);
+        openPeer({ peer: peer.peer }, peer.name, contractLinks);
+      } else if (action === "support-claim" || action === "support-close") {
+        control.disabled = true;
+        var reply = await request({ kind:"map-" + action, id:value });
+        if (reply?.ok && control.isConnected) supportDesk();
+        else control.disabled = false;
+      } else if (action === "support-peer") {
+        var thread = JSON.parse(value);
+        openPeer({peer:thread.peer},thread.label,button("Back to Support","support-desk"));
+      } else if (action === "support-desk") supportDesk();
+      else if (action === "approve-correction") {
+        control.disabled = true;
+        var data = await request({ kind:"map-correction-approve", id:value });
+        if (data?.ok && control.isConnected) adminActivity();
+        else control.disabled = false;
+      }
+    }
+
+    document.addEventListener("input", function (event) {
+      if (conversation?.root.contains(event.target) && event.target.name === "text") conversation.draft = event.target.value;
+    });
+    setInterval(function () {
+      if (!account()) return;
+      if (!document.hidden && conversation?.root.isConnected && !recording) loadConversation();
+      pollCalls();
+    }, 3500);
+
+    function signOut() {
+      roleState = null;
+      resetConversation();
+      incoming = [];
+      endLocalCall();
+      paintCallPanel();
+    }
+
+    return { section, syncConversation, resetConversation, rolesMarkup, loadRoles, roleRequest, submit, click, openCorrection, supportDesk, signOut };
+  }
+
+  var installPrompt = null;
+  var deferredBuild = "";
+  var offlineInstall = false;
+  window.addEventListener("beforeinstallprompt", function (event) {
+    event.preventDefault();
+    installPrompt = event;
+  });
+  window.addEventListener("appinstalled", function () {
+    installPrompt = null;
+    offlineInstall = true;
+    $("sn-install-entry").hidden = true;
+    if ($("sn-device-mesh")) openDeviceHub();
+  });
+  function runningInstalled() {
+    return offlineInstall || navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
+  }
+  function deviceFormFactor() {
+    var ua = navigator.userAgent || "";
+    if (/iPad|Tablet/i.test(ua) || navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1 ||
+        /Android/i.test(ua) && !/Mobile/i.test(ua)) return "tablet";
+    if (navigator.userAgentData?.mobile || /Mobile|iPhone/i.test(ua)) return "phone";
+    return "desktop";
+  }
+  function resourceDeviceId() {
+    var id;
+    try {
+      id = localStorage.getItem("sn:resource-device");
+      if (/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(id || "")) return id;
+      id = crypto.randomUUID();
+      localStorage.setItem("sn:resource-device",id);
+    } catch {
+      id = resourceDeviceId.fallback ||= crypto.randomUUID();
+    }
+    return id;
+  }
+  async function resourceDeviceRequest(action,fields) {
+    var account = checkoutAccount();
+    if (!account) return null;
+    var formFactor = deviceFormFactor();
+    var req = await fetchJson("/api/resource-fleet", {
+      method:"POST", headers:{Authorization:"Bearer "+authToken(),"Content-Type":"application/json"},
+      body:JSON.stringify({action,details:{
+        device:resourceDeviceId(), form_factor:formFactor, installed:runningInstalled(), background:document.hidden,
+        label:formFactor[0].toUpperCase()+formFactor.slice(1), ...fields
+      }}), signal:AbortSignal.timeout(8500)
+    });
+    return account===checkoutAccount() ? req : null;
+  }
+  var resourceNames = {battery:"Battery",ram:"RAM",cpu:"CPU",network:"Network",storage:"Storage"};
+  var deviceRoles = {unassigned:"Unassigned","carry-on":"Carry-on",healthcare:"Healthcare",flip:"Flip device","data-center":"Data center","mining-rig":"Mining rig"};
+  var deviceMesh = [], deviceMeshAccount = "";
+  async function openDeviceHub() {
+    $("sn-install-entry").hidden=true;
+    var me=checkoutAccount();
+    var install = runningInstalled() ? '<p class="note">SpaceNet is running in its own window.</p>' :
+      '<button class="home-update-button" data-act="install-container">Install SpaceNet · AV€</button><p id="sn-install-help" role="status"></p>';
+    showDrawerPlacement("Install and connected devices",install +
+      '<p class="note">Keep SpaceNet open on your linked devices and choose which resources to share. Verified sharing uses the SpaceNet reward rules.</p>' +
+      (me ? '<div id="sn-device-mesh" role="status">Connecting to your devices…</div>' :
+        '<button class="sheet-go" data-act="home-account">Sign in to link devices</button>') +
+      '<button class="sheet-go" data-act="home-resources">Resource budgets and fleet limits</button>');
+    var root=$("sn-device-mesh");
+    if (!me || !root) return;
+    var result=await resourceDeviceRequest("heartbeat",{});
+    if (!root.isConnected || me!==checkoutAccount()) return;
+    if (!result?.ok) {root.textContent="Could not load connected devices. Try again.";return;}
+    deviceMesh=result.mesh || [];
+    deviceMeshAccount=me;
+    root.innerHTML='<h3>Your devices</h3>'+deviceMeshMarkup(deviceMesh)+
+      '<p class="note">Open SpaceNet on another device and sign into this account to link it.</p>';
+  }
+  function deviceMeshMarkup(rows) {
+    var center=rows.find(row=>row.current);
+    var others=rows.filter(row=>row!==center);
+    var positions=[[50,13],[75,23],[80,49],[75,75],[50,85],[25,75],[20,49],[25,23]];
+    function node(row,position) {
+      var style=position?' style="--node-x:'+position[0]+'%;--node-y:'+position[1]+'%"':'';
+      return '<button type="button" class="sheet-go" data-act="home-device" data-id="'+escHtml(row.device)+'"'+style+'><strong>'+
+        escHtml(row.label)+'</strong><br><small>'+escHtml([row.current?"This device":row.online?"Online":"Offline",
+          deviceRoles[row.device_role]].filter(Boolean).join(" · "))+'</small></button>';
+    }
+    return '<div class="device-mesh"><svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">'+positions.map(([x,y],i)=>
+      '<path class="'+(i<others.length?"connected":"")+'" d="M50 49 L'+x+' '+y+'"/>').join("")+'</svg>'+
+      (center?node(center,[50,49]):'')+others.slice(0,8).map((row,i)=>node(row,positions[i])).join("")+'</div>'+
+      (others.length>8?'<div class="device-list">'+others.slice(8).map(row=>node(row)).join("")+'</div>':'');
+  }
+  async function promptInstall() {
+    var result=$("sn-install-help");
+    if (runningInstalled()) { openDeviceHub(); return; }
+    if (installPrompt) {
+      var deferred=installPrompt;
+      installPrompt=null;
+      try {
+        await deferred.prompt();
+        var answer=await deferred.userChoice;
+        if (answer?.outcome==="accepted") {
+          offlineInstall=true;
+          $("sn-install-entry").hidden=true;
+          openDeviceHub();
+          return;
+        }
+      } catch {}
+    }
+    if (result?.isConnected) result.textContent = /iPhone|iPad/i.test(navigator.userAgent) || navigator.platform==="MacIntel" && navigator.maxTouchPoints>1 ?
+      "Open Safari’s Share menu and tap Add to Home Screen. Enable Open as Web App if Safari shows that choice." :
+      "Open the browser menu and choose Install SpaceNet or Add to Home screen.";
+  }
+  function openDeviceSettings(id) {
+    if (deviceMeshAccount!==checkoutAccount()) return;
+    var device=deviceMesh.find(row=>row.device===id);
+    if (!device) return;
+    var limits=device.limits || {};
+    showDrawerPlacement(device.label,'<form id="sn-device-settings"><label>Name<input class="field" name="nickname" maxlength="40" value="'+escHtml(device.label)+'" required></label>'+
+      '<p class="note">'+escHtml(device.form_factor)+' · '+(device.installed?"Installed":"Browser")+'</p>'+
+      '<label>Device role<select class="field" name="device_role">'+Object.entries(deviceRoles).map(([role,label])=>
+        '<option value="'+role+'"'+(role===device.device_role?" selected":"")+'>'+label+'</option>').join("")+'</select></label>'+
+      '<label><input type="checkbox" name="available"'+(device.available?" checked":"")+'> Available for resource sharing</label>'+
+      '<label><input type="checkbox" name="follow_fleet"'+(device.follow_fleet!==false?" checked":"")+'> Follow fleet resource limits</label>'+
+      '<button type="button" class="sheet-go resource-lock" data-act="home-device-lock" aria-pressed="'+!!device.linked+'">Link sliders</button>'+
+      Object.entries(resourceNames).map(([key,label])=>'<label class="resource-budget">'+label+
+        '<input type="range" name="'+key+'" min="0" max="100" value="'+(limits[key] ?? 30)+'"><output>'+(limits[key] ?? 30)+'%</output></label>').join("")+
+      '<button class="sheet-go primary">Save device</button> <button type="button" class="sheet-go" data-act="home-install">All devices</button><p role="status"></p></form>');
+    var form=$("sn-device-settings");
+    var lock=form.querySelector('[data-act="home-device-lock"]');
+    lock.onclick=()=>lock.setAttribute("aria-pressed",String(lock.getAttribute("aria-pressed")!=="true"));
+    form.oninput=function(e) {
+      if (e.target.type!=="range") return;
+      form.elements.follow_fleet.checked=false;
+      if (lock.getAttribute("aria-pressed")==="true") form.querySelectorAll('input[type="range"]').forEach(input=>input.value=e.target.value);
+      form.querySelectorAll('input[type="range"]').forEach(input=>input.nextElementSibling.value=input.value+"%");
+    };
+    form.onsubmit=async function(e) {
+      e.preventDefault();
+      var data=new FormData(form), save=form.querySelector('[type=submit],.primary');
+      save.disabled=true;
+      var result=await resourceDeviceRequest("device-settings",{
+        target:id,nickname:data.get("nickname"),device_role:data.get("device_role"),available:data.has("available"),
+        follow_fleet:data.has("follow_fleet"),linked:lock.getAttribute("aria-pressed")==="true",limits:Object.fromEntries(Object.keys(resourceNames).map(key=>[key,Number(data.get(key))]))
+      });
+      if (!form.isConnected) return;
+      if (result?.ok) openDeviceHub();
+      else {save.disabled=false;form.querySelector('[role="status"]').textContent="Could not save device settings.";}
+    };
+  }
+  function bindInstall() {
+    $("sn-install-entry").hidden=runningInstalled();
+    setInterval(checkAutomaticUpdate,60000);
+    window.addEventListener("focus",checkAutomaticUpdate);
+    navigator.serviceWorker?.addEventListener("message",event=>{
+      if (event.data?.type==="sn-sw" && /^\d{4,}$/.test(event.data.ver) && Number(event.data.ver)>Number(VER)) deferredBuild=event.data.ver;
+    });
+  }
+  async function checkAutomaticUpdate() {
+    if (!runningInstalled() || document.hidden || !navigator.onLine || homeUpdating) return;
+    var version=await fetchJson("/api/version",{cache:"no-store",signal:AbortSignal.timeout(6500)});
+    if (/^\d{4,}$/.test(version?.latest) && Number(version.latest)>Number(VER)) deferredBuild=version.latest;
+    if (!deferredBuild) return;
+    if (testSubmitting || paypalReturnPending || pickingDestination || drawerPointPicker || offerActiveId ||
+        $("sn-sheet").classList.contains("on") || document.querySelector("#sheet form, #sn-drawer-context form, #sn-map-call:not([hidden])")) return;
+    homeVersion=deferredBuild;
+    location.reload();
+  }
+  function layoutQuickSliders() {
+    var support=$("sn-support").getBoundingClientRect(), button=$("sn-brightness");
+    button.style.top=Math.round(support.bottom+8)+"px";
+    [["sn-brightness","sn-brightness-panel"],["sn-sound","sn-volume-panel"]].forEach(([id,panelId])=>{
+      var anchor=$(id).getBoundingClientRect(), panel=$(panelId);
+      if (panel.hidden) return;
+      var lower=$(id==="sn-sound"?"sn-me":"gps");
+      var bottom=Math.min(window.innerHeight-drawerH-10, lower.getBoundingClientRect().top-7);
+      var height=bottom-(anchor.bottom+5);
+      panel.style.left=Math.round(anchor.left)+"px";
+      panel.style.top=Math.round(anchor.bottom+5)+"px";
+      panel.style.height=Math.max(55,height)+"px";
+      panel.classList.toggle("rail-no-room",height<55);
+    });
+  }
+  function toggleQuickSlider(id,panelId) {
+    var panel=$(panelId), open=panel.hidden;
+    [["sn-brightness","sn-brightness-panel"],["sn-sound","sn-volume-panel"]].forEach(([other,panelName])=>{
+      $(panelName).hidden=panelName!==panelId || !open;
+      $(other).setAttribute("aria-expanded",String(panelName===panelId && open));
+    });
+    layoutQuickSliders();
+  }
+
+  var publicOffers = [];
+  var publicOfferLoaded = false;
+  async function refreshPublicOffers() {
+    var data=await fetchJson("/api/vendor-offers",{cache:"no-store",signal:AbortSignal.timeout(7000)});
+    if (!Array.isArray(data?.offers)) return;
+    var last=publicOffers[0]?.id;
+    publicOffers=data.offers;
+    publicOfferLoaded=true;
+    var latest=$("sn-latest-offers");
+    latest.textContent=publicOffers.length ? "New · "+publicOffers[0].item.name : "Latest offers";
+    latest.title=publicOffers.length ? "Latest offers · "+publicOffers[0].item.name : "Latest offers";
+    if ($("sn-public-offer-list") && last!==publicOffers[0]?.id) paintPublicOffers();
+  }
+  function paintPublicOffers() {
+    var root=$("sn-public-offer-list");
+    if (!root) return;
+    root.innerHTML=publicOffers.map(row=>{
+      var item=row.item, photo=profileImage(item.photo);
+      var price=Number(item.price).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
+      return '<button type="button" class="sheet-go sn-public-offer" data-act="open-public-offer" data-id="'+escHtml(row.id)+'">'+
+        (photo?'<img src="'+escHtml(photo)+'" alt="" loading="lazy">':'<span aria-hidden="true">🛍</span>')+
+        '<span><strong>'+escHtml(item.name)+' · '+escHtml(price)+' AV€</strong><small>'+escHtml(row.vendor_name)+'</small>'+
+        (item.description?'<span>'+escHtml(item.description)+'</span>':'')+'</span></button>';
+    }).join("") || '<p class="note">'+(publicOfferLoaded?"No offers published yet.":"Loading the latest offers…")+'</p>';
+  }
+  function openPublicOffers() {
+    showDrawerPlacement("Latest offers",'<div id="sn-public-offer-list"></div>');
+    paintPublicOffers();
+    refreshPublicOffers();
+  }
+
+  var fleetPinAccount="", fleetPinPreferences={}, fleetMapMarkers=new Map(), fleetFetchBusy=false;
+  function clearFleetMap() {
+    fleetMapMarkers.forEach(entry=>entry.pin.remove());
+    fleetMapMarkers.clear();
+  }
+  function fleetBounds(activeMap) {
+    var bounds=activeMap?.getBounds();
+    if (!bounds) return {south:-90,north:90,west:-180,east:180};
+    var west=bounds.getWest(), east=bounds.getEast(), wrap=n=>((n+540)%360)-180;
+    return {south:Math.max(-90,bounds.getSouth()),north:Math.min(90,bounds.getNorth()),
+      west:east-west>=360?-180:wrap(west),east:east-west>=360?180:wrap(east)};
+  }
+  async function refreshFleetMap(force) {
+    var me=checkoutAccount(), activeMap=cityOn?map:regionLevel?regionMap:null;
+    if (fleetPinAccount!==me || !activeMap) {
+      clearFleetMap();
+      if (fleetPinAccount!==me) fleetPinPreferences={};
+      fleetPinAccount=me;
+    }
+    if (!me || fleetFetchBusy || (!activeMap && !force && !fleetPinPreferences.share_guest)) return;
+    fleetFetchBusy=true;
+    try {
+      var guest=fleetPinPreferences.share_guest && offersArmed() && !window.SNAuth?.activeRoles().driver;
+      if (guest) ensureDriverGps();
+      var position=guest ? driverPosition() : null;
+      var result=await listingAction({kind:"fleet-map",...fleetBounds(activeMap),position,include_self:true});
+      if (!result?.ok || me!==checkoutAccount()) return;
+      fleetPinPreferences=result.preferences || {};
+      if (!activeMap || activeMap!==(cityOn?map:regionLevel?regionMap:null)) return;
+      var points=(result.drivers || []).concat((result.customers || []).map(row=>({...row,team:"client"})));
+      var seen=new Set();
+      points.forEach(row=>{
+        if (!Number.isFinite(row.lat) || !Number.isFinite(row.lng)) return;
+        var team=["native","partner","guest","client"].includes(row.team)?row.team:"guest";
+        var key=team+":"+row.account, title={native:"SpaceNet driver",partner:"Partner driver",guest:"Guest driver",client:"Customer"}[team]+" · "+row.name;
+        var photo=profileImage(row.photo);
+        var markup=photo?'<img alt="" src="'+escHtml(photo)+'">':escHtml(row.emoji || (team==="client"?"👤":"🚴"));
+        var entry=fleetMapMarkers.get(key);
+        var icon=L.divIcon({className:"fleet-map-pin fleet-"+team,html:markup,iconSize:[24,24],iconAnchor:[12,12]});
+        if (!entry || entry.map!==activeMap) {
+          entry?.pin.remove();
+          var pin=L.marker([row.lat,row.lng],{icon,title,alt:title,bubblingMouseEvents:false,zIndexOffset:team==="client"?290:300}).addTo(activeMap);
+          entry={pin,map:activeMap,markup,row,title};
+          pin.on("click",function(event){
+            if (chooseWorkspacePoint(event.latlng)) return;
+            var target=entry.row;
+            if (target.order_id && team==="client") {openTrackedOrder(target.order_id);return;}
+            openWorkspacePeer({peer:target.account},entry.title,
+              '<p class="note">'+escHtml({native:"SpaceNet delivery fleet",partner:"Partner delivery fleet",guest:"Guest delivery driver",client:"Customer location shared with the owner"}[team])+'</p>');
+          });
+          fleetMapMarkers.set(key,entry);
+        } else {
+          entry.pin.setLatLng([row.lat,row.lng]);
+          if (entry.markup!==markup) entry.pin.setIcon(icon);
+          Object.assign(entry,{row,markup,title});
+        }
+        seen.add(key);
+      });
+      for (var [key,entry] of fleetMapMarkers) if (!seen.has(key)) {entry.pin.remove();fleetMapMarkers.delete(key);}
+    } finally {fleetFetchBusy=false;}
+  }
+  async function openPinSettings() {
+    var me=checkoutAccount();
+    if (!me) {openOwnProfile();return;}
+    showDrawerPlacement("Map pin and visibility",'<div id="sn-pin-preferences" role="status">Loading your pin…</div>');
+    var root=$("sn-pin-preferences");
+    var data=await listingAction({kind:"fleet-map",...fleetBounds(null)});
+    if (me!==checkoutAccount() || !root.isConnected) return;
+    if (!data?.ok) {root.textContent="Pin settings are unavailable.";return;}
+    fleetPinPreferences=data.preferences || {};
+    root.innerHTML='<form id="sn-pin-form"><label>Pin emoji<input class="field" name="emoji" maxlength="12" value="'+escHtml(fleetPinPreferences.emoji || "🚴")+'" required></label>'+
+      '<label>Upload a pin picture<input name="photo" type="file" accept="image/*"></label>'+
+      '<label><input type="radio" name="image" value="keep" checked> Keep current picture</label> '+
+      '<label><input type="radio" name="image" value="profile"> Use my profile picture</label> '+
+      '<label><input type="radio" name="image" value="none"> Emoji only</label>'+
+      '<p class="note">Delivery drivers can see blue SpaceNet team pins. Partner and guest drivers have red outlines.</p>'+
+      '<label><input type="checkbox" name="share_guest"'+(fleetPinPreferences.share_guest?" checked":"")+'> Share my location as a guest or partner driver while available</label>'+
+      '<button class="sheet-go primary">Save pin</button><p role="status"></p></form>'+
+      '<button class="sheet-go" data-act="owner-gps-share">Share current location with the owner</button> '+
+      '<button class="sheet-go" data-act="owner-gps-hide">Stop sharing with the owner</button>';
+    $("sn-pin-form").onsubmit=async function(event) {
+      event.preventDefault();
+      var form=event.currentTarget, data=new FormData(form), status=form.querySelector('[role="status"]');
+      var photo=fleetPinPreferences.photo || "", file=data.get("photo");
+      if (data.get("image")==="none") photo="";
+      if (data.get("image")==="profile") photo=/^https:\/\//.test(SNAuth.user()?.photo || "")?SNAuth.user().photo:"";
+      try { if (file?.size) photo=await menuPhoto(file,96); } catch (error) {status.textContent=error.message;return;}
+      if (me!==checkoutAccount() || !form.isConnected) return;
+      var result=await listingAction({kind:"fleet-pin-save",photo,emoji:data.get("emoji").trim(),share_guest:data.has("share_guest")});
+      if (!form.isConnected || me!==checkoutAccount()) return;
+      status.textContent=result?.ok?"Map pin saved.":"Could not save. Choose an emoji and a smaller picture.";
+      if (result?.ok) {
+        fleetPinPreferences=result.preferences || {};
+        refreshFleetMap(true);
+      }
+    };
+  }
+
   function boot() {
+    workspace = createMapWorkspace({
+      request: listingAction, account: checkoutAccount, escape: escHtml, formatDate: transactionDate,
+      openDrawer: showDrawerPlacement, openPeer: openWorkspacePeer, openAccount: openOwnProfile,
+      refreshAccount: ()=>SNAuth.session(), pickPoint:pickWorkspacePoint, locate,
+      showVendor:visitWorkspaceVendor, showOrder:row=>openTrackedOrder(row.id,row),
+      updateVendor:row=>visitWorkspaceVendor({...row,streetAddress:row.street})
+    });
     $("sn-radar").onclick=toggleRadar;
-    setInterval(function(){if(!document.hidden){if(gameRoom && gameRoom.account!==checkoutAccount()){gameRoom=null;gamePoints=[];}syncRadarHud();}},1000);
-    setInterval(refreshGamePins,10000);
+    setInterval(function () {if (!document.hidden) syncRadarHud();},1000);
+    setInterval(refreshFleetMap,7000);
+    setInterval(refreshPublicOffers,20000);
     setInterval(refreshDispatch,2000);
     loadLand();
     loadBorders();
@@ -6964,6 +8542,8 @@
     loadVerify();
     shops = uniqPlaces(shops || []);
     bindChrome();
+    bindInstall();
+    refreshPublicOffers();
     loadTxns();
     pullTxnsRemote();
     paintMoney();
@@ -6976,7 +8556,7 @@
     if (navigator.serviceWorker) {
       try { navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(function () {}); } catch (e) {}
     }
-    window.__SN_4482 = true;
+    window.__SN_4485 = true;
     window.SN = {
       talk: talk, say: say, cam: cam,
       getMap: function () { return map; },
@@ -6984,7 +8564,7 @@
       goNamed: hunt, huntNamed: hunt, hunt: hunt,
       user: function () { return window.SNAuth && SNAuth.user ? SNAuth.user() : null; },
       paintMoney: paintMoney, evolve: evolve, addFunds: addFunds, avcGet: avcGet,
-      visibleShops: function () { return shops; },
+      visibleShops: function () { return discoveredShops.concat(shops); },
       jobs: function () { return jobs; },
       quoteDelivery: quoteDelivery,
       asPartnerOrder: asPartnerOrder,
@@ -7000,25 +8580,52 @@
       goCityFromGlobe: goCityFromGlobe, startTransaction: startTransaction, openPeerMessage: openPeerMessage
     };
     window.addEventListener("spacenet:signed-in", function () {
+      paintPower();
+      refreshFleetMap(true);
+      nextDispatchPoll=0;
+      refreshDispatch();
       if (drawerProfile?.actor.self) openOwnProfile();
       else if (drawerProfile) {loadProfileOrders(drawerProfile.actor, false, 0);fetchOwnerProfile(drawerProfile.actor);}
       if (cityOn) paintActorsOnMap();
       paintDrawerContent();
       restoreCheckoutAfterAuth();
+      recoverCheckoutDraft();
       finishPayPalReturn();
       pullTxnsRemote();
       flushTransactions();
     });
     setInterval(function(){vendorInbox();},15000);
-    window.addEventListener("online", flushTransactions);
+    window.addEventListener("online",function(){
+      flushTransactions();dispatchRecoveryAt=0;transitionRecoveryAt=0;vendorOrderRetry=0;nextDispatchPoll=0;refreshDispatch();finishPayPalReturn();
+    });
+    window.addEventListener("pagehide",saveCheckoutDraft);
+    document.addEventListener("input",event=>{if (event.target.id==="sn-order-comment") saveCheckoutDraft();});
     window.addEventListener("spacenet:signed-out", function () {
+      workspace.signOut();
+      clearFleetMap();
+      fleetPinAccount="";
+      fleetPinPreferences={};
+      deviceMesh=[];
+      deviceMeshAccount="";
+      if (gpsWatchId!=null) {navigator.geolocation?.clearWatch(gpsWatchId);gpsWatchId=null;}
+      dispatchFix=null;
+      selectedDriverPin=null;
+      resetMapDrawer();
+      clearDriverMark();
+      clearRoute();
+      inspectedOrder=null;
+      recoveredAccount="";
+      restoredOrderAccount="";
+      paintPower();
+      trackedOrders=[];trackingAccount="";dispatchMessage="";dispatchConnectionFailed=false;dispatchView="";
+      if (pendingOffer?.shared || offerActiveId) closeOffer(offerActiveId);
+      orderGuidance("");paintDispatchOrders();
       privateNotices=null;noticeAccount="";displayedNotice="";if($("notification-list")) dismissDrawerPlacement();
       shopMarks.concat(actorMarks).forEach(paintNoticePin);
       profileOrderState = null;
       deliverySelection.clear();
       pickedCheckoutAddress=null;markDelivery(null);
-      if (drawerProfile && (drawerProfile.actor.self || drawerProfile.actor.savedDelivery)) drawerProfile = null;
-      if ($("sn-history") || $("sn-checkout-client") || $("sn-client-location-form")) closeSheet();
+        if ($("sn-history") || $("sn-checkout-client") || $("sn-client-location-form")) closeSheet();
       paintDrawerContent();
       if (cityOn) paintActorsOnMap();
       if (pickingDestination) { endDestinationPick(); resumeCheckout(); }
@@ -7027,6 +8634,7 @@
       if (event.key === "Escape" && pickingDestination) { endDestinationPick(); resumeCheckout(); }
     });
     restoreCheckoutAfterAuth();
+    recoverCheckoutDraft();
     var link = new URLSearchParams(location.search);
     if (link.get("listing") && link.has("lat") && link.has("lng")) {
       var lat=Number(link.get("lat")), lng=Number(link.get("lng"));

@@ -1,0 +1,120 @@
+[
+  {
+    "id": "lardopoulos-kentro-tamiakis",
+    "name": "Kentro Tamiakis · Lardopoulos",
+    "aliases": ["Lardopoulos", "Kentro Tamiakis", "Kentro Tameiakis", "Λαρδόπουλος", "Κέντρο Ταμειακής"],
+    "websiteAliases": ["https://www.lardopoulos.gr/"],
+    "lat": 36.4373799,
+    "lng": 28.2306808,
+    "category": "POS, cash registers and business IT",
+    "emoji": "🧾",
+    "streetAddress": "Kodrigktonos 6 & Venetokleon, Rhodes 85100",
+    "phone": "+30 22410 76590",
+    "email": "info@kentrotamiakis.gr",
+    "website": "https://kentrotamiakis.gr/",
+    "logo": "https://kentrotamiakis.gr/wp-content/uploads/2023/12/kentro-tameiakis-logo-300x180.png",
+    "hours": "Mon–Fri 09:00–14:00 and 17:00–21:00 · Sat 09:00–14:00",
+    "externalOrdering": true,
+    "menu": [
+      {
+        "name": "POS terminals",
+        "note": "Mobile, wired and self-service terminals for retail and hospitality.",
+        "photo": "https://kentrotamiakis.gr/wp-content/uploads/2022/06/sistimata-pos.jpg",
+        "source": "https://kentrotamiakis.gr/"
+      },
+      {
+        "name": "Retail cash registers",
+        "note": "Fiscal cash registers and all-in-one checkout systems for shops.",
+        "photo": "https://kentrotamiakis.gr/wp-content/uploads/2022/06/Tamiaka-sistimata-300x254.png",
+        "source": "https://kentrotamiakis.gr/en/lianiki/"
+      },
+      {
+        "name": "Restaurant ordering systems",
+        "note": "Cash registers, table ordering software, receipt printing and POS integration.",
+        "photo": "https://kentrotamiakis.gr/wp-content/uploads/2022/07/hardware.jpg",
+        "source": "https://kentrotamiakis.gr/estiasi/"
+      },
+      {
+        "name": "Cloud cash register",
+        "note": "Cash register software for phones, tablets and computers, with myDATA reporting.",
+        "photo": "https://kentrotamiakis.gr/wp-content/uploads/2022/07/Cloudtaemeiake-.jpg",
+        "source": "https://kentrotamiakis.gr/"
+      },
+      {
+        "name": "Emblem ERP electronic invoicing",
+        "note": "Electronic invoicing software and provider packages for businesses.",
+        "photo": "https://kentrotamiakis.gr/wp-content/uploads/2025/04/KENTRO-TAMEIAKIS-IMAGES-5-KONSTANTINA-3.png",
+        "source": "https://kentrotamiakis.gr/product/emblem-erp-paroxos-hlektronikis-timologisis/"
+      },
+      {
+        "name": "QR digital menu",
+        "note": "Digital menus that customers can open by scanning a QR code.",
+        "photo": "https://kentrotamiakis.gr/wp-content/uploads/2022/07/qr.jpg",
+        "source": "https://kentrotamiakis.gr/estiasi/"
+      },
+      {
+        "name": "Installation and training",
+        "note": "Configuration, on-site setup and staff training for cash registers and business software.",
+        "source": "https://kentrotamiakis.gr/installation-training/"
+      }
+    ]
+  },
+  {
+    "id": "sakis-retail-systems",
+    "name": "Sakis Retail Systems",
+    "lat": 36.4350503,
+    "lng": 28.2265467,
+    "category": "POS, cash registers and business IT",
+    "emoji": "🧾",
+    "streetAddress": "Agias Anastasias 126, Rhodes 85132",
+    "phone": "+30 22410 33909",
+    "email": "info@sakisretail-rodos.gr",
+    "website": "https://sakisretail-rodos.gr/",
+    "logo": "https://content.4ty.gr/merchants/logos/2023/07/57822-1sds46.jpg",
+    "externalOrdering": true,
+    "menu": [
+      {"name":"Cash registers with POS","note":"All-in-one registers for retail and hospitality.","photo":"https://reseller-content.4ty.gr/site2/giorgosp/sakisretail/home2.jpg","source":"https://sakisretail-rodos.gr/more2.php?id=10663&l=el"},
+      {"name":"Fiscal and thermal printers","note":"Receipt and fiscal printers for retail operations.","source":"https://sakisretail-rodos.gr/"},
+      {"name":"Wireless ordering and electronic invoicing","note":"Order entry, invoicing and business software.","source":"https://sakisretail-rodos.gr/"},
+      {"name":"Scales, barcode equipment and supplies","note":"Electronic scales, barcode scanners and printers, and thermal rolls.","source":"https://sakisretail-rodos.gr/"},
+      {"name":"Technical support","note":"Technical assistance for cash registers and business systems.","source":"https://sakisretail-rodos.gr/contact.php?l=el"}
+    ]
+  },
+  {
+    "id": "prosystems-rhodes",
+    "name": "Prosystems",
+    "lat": 36.4173037293373,
+    "lng": 28.1990498332815,
+    "category": "POS and business software",
+    "emoji": "💻",
+    "streetAddress": "Giorgou Seferi 116, Rhodes 85133",
+    "phone": "+30 22410 66635",
+    "website": "https://www.prosystems.gr/",
+    "externalOrdering": true,
+    "menu": [
+      {"name":"POS and cash registers","note":"Point-of-sale systems and cash registers for businesses.","source":"https://www.vrisko.gr/details/057g54_abiajc11jc374012ac75bb02e"},
+      {"name":"Wireless ordering systems","note":"Wireless order entry for catering and restaurant operations.","source":"https://www.vrisko.gr/details/057g54_abiajc11jc374012ac75bb02e"},
+      {"name":"Cash drawers and thermal rolls","note":"Accessories and supplies for cash registers.","source":"https://www.vrisko.gr/details/057g54_abiajc11jc374012ac75bb02e"},
+      {"name":"Business software","note":"Business computerization, software development and sales.","source":"https://www.vrisko.gr/details/057g54_abiajc11jc374012ac75bb02e"}
+    ]
+  },
+  {
+    "id": "copy-experts-rhodes",
+    "name": "Copy Experts",
+    "lat": 36.4367161,
+    "lng": 28.235638,
+    "category": "POS, printing and business IT",
+    "emoji": "🧾",
+    "streetAddress": "Skevou Zervou 4, Rhodes 85100",
+    "phone": "+30 22410 37107",
+    "email": "info@copyexperts.gr",
+    "website": "https://copyexperts.gr/",
+    "logo": "https://copyexperts.gr/wp-content/uploads/2021/12/copy-final-logo-333.webp",
+    "externalOrdering": true,
+    "menu": [
+      {"name":"All-in-one point of sale","note":"Cash register, card terminal and receipt printer systems for retail and hospitality.","source":"https://copyexperts.gr/"},
+      {"name":"Retail and wireless ordering software","note":"Sales, digital work card and electronic invoicing tools.","source":"https://copyexperts.gr/"},
+      {"name":"Printing systems and technical support","note":"Printers, photocopiers, supplies and business equipment support.","source":"https://copyexperts.gr/about/"}
+    ]
+  }
+]

@@ -1,9 +1,10 @@
-// vendor-crawler: Overpass (OSM) + optional Google Places → vendors table + profile tags
+// vendor-crawler: Overpass, Google Places and published merchant catalogues → vendors table
 // Builds map-ready rows with GBP-style fields (name, hours, phone, website, photo)
 // and social links from OSM contact:* / website discovery.
 
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
 import { createClient } from 'npm:@supabase/supabase-js@2'
+import { businessVendorsNear, distanceMetres, sameBusinessVendor } from '../_shared/business-vendors.mjs'
 
 const cors = {
   'Access-Control-Allow-Origin': '*',
@@ -26,6 +27,13 @@ const CAT: Record<string, { emoji: string; category: string; delivery: boolean }
   convenience: { emoji: '🛍️', category: 'shop', delivery: true },
   clothes: { emoji: '👕', category: 'shop', delivery: false },
   electronics: { emoji: '💻', category: 'shop', delivery: false },
+  computer: { emoji: '💻', category: 'Business IT', delivery: false },
+  office_supplies: { emoji: '🧾', category: 'Office supplies', delivery: false },
+  gift: { emoji: '🎁', category: 'Gift shop', delivery: false },
+  jewelry: { emoji: '💍', category: 'Jewellery', delivery: false },
+  souvenirs: { emoji: '🎁', category: 'Souvenirs', delivery: false },
+  cash_register: { emoji: '🧾', category: 'POS and cash registers', delivery: false },
+  it: { emoji: '💻', category: 'Business IT', delivery: false },
   books: { emoji: '📖', category: 'shop', delivery: false },
   sports: { emoji: '🏀', category: 'shop', delivery: false },
   hairdresser: { emoji: '💇', category: 'service', delivery: false },
@@ -39,8 +47,8 @@ const CAT: Record<string, { emoji: string; category: string; delivery: boolean }
 }
 
 const OVERPASS_ENDPOINTS = [
+  'https://overpass.private.coffee/api/interpreter',
   'https://overpass-api.de/api/interpreter',
-  'https://overpass.kumi.systems/api/interpreter',
 ]
 
 function socialsFromTags(tags: Record<string, string>) {
@@ -103,7 +111,7 @@ function profileTags(tags: Record<string, string>, source: string, extra: Record
 }
 
 function metaFor(kind: string) {
-  return CAT[kind] ?? { emoji: '🏬', category: 'shop', delivery: false }
+  return CAT[kind] ?? { emoji: '🏬', category: kind.replace(/_/g, ' '), delivery: false }
 }
 
 function elLatLng(el: any): { lat: number; lng: number } | null {
@@ -114,10 +122,10 @@ function elLatLng(el: any): { lat: number; lng: number } | null {
 
 function rowFromOsm(el: any) {
   const tags = el.tags || {}
-  const name = tags.name
+  const name = tags.name || tags.brand || tags.operator
   const pos = elLatLng(el)
   if (!name || !pos) return null
-  const amenity = tags.amenity || tags.shop || tags.tourism || 'shop'
+  const amenity = tags.shop || tags.craft || tags.amenity || tags.tourism || tags.office || 'shop'
   const meta = metaFor(amenity)
   const id = String(el.id)
   const prefix = el.type === 'way' ? 'osm_w_' : el.type === 'relation' ? 'osm_r_' : 'osm_'
@@ -144,30 +152,33 @@ function rowFromOsm(el: any) {
 }
 
 async function fetchOverpass(lat: number, lng: number, radius: number) {
-  const query = `[out:json][timeout:28];
+  const query = `[out:json][timeout:6];
 (
-  nwr["amenity"~"^(restaurant|cafe|fast_food|bakery|ice_cream|bar|pub|pharmacy|marketplace)$"](around:${radius},${lat},${lng});
-  nwr["shop"~"^(clothes|electronics|books|sports|bakery|convenience|supermarket|hairdresser|beauty|greengrocer|butcher|mall)$"](around:${radius},${lat},${lng});
-  nwr["tourism"~"^(hotel|hostel|guest_house)$"](around:${radius},${lat},${lng});
-  nwr["leisure"="fitness_centre"](around:${radius},${lat},${lng});
+  nwr["shop"]["shop"!~"^(vacant|no|closed|disused|construction)$"][~"^(name|brand|operator)$"~"."](around:${radius},${lat},${lng});
+  nwr["craft"]["name"](around:${radius},${lat},${lng});
+  nwr["amenity"~"^(restaurant|cafe|fast_food|bakery|ice_cream|bar|pub|pharmacy|marketplace|food_court)$"]["name"](around:${radius},${lat},${lng});
+  nwr["office"="it"]["name"](around:${radius},${lat},${lng});
+  nwr["tourism"~"^(hotel|hostel|guest_house)$"]["name"](around:${radius},${lat},${lng});
+  nwr["leisure"="fitness_centre"]["name"](around:${radius},${lat},${lng});
 );
-out center body qt 120;`
+out tags center qt 650;`
 
   let lastErr = 'overpass failed'
   for (const url of OVERPASS_ENDPOINTS) {
     try {
       const resp = await fetch(url, {
         method: 'POST',
-        body: query,
-        headers: { 'Content-Type': 'text/plain', 'User-Agent': 'AstranovSpaceNet/1.0 (vendor-crawler)' },
-        signal: AbortSignal.timeout(26000),
+        body: new URLSearchParams({ data: query }),
+        headers: { 'User-Agent': 'AstranovSpaceNet/1.0 (vendor-crawler)' },
+        signal: AbortSignal.timeout(6500),
       })
       if (!resp.ok) {
         lastErr = `Overpass HTTP ${resp.status}`
         continue
       }
       const data = await resp.json()
-      return (data.elements ?? []).map(rowFromOsm).filter(Boolean) as any[]
+      const rows = (data.elements ?? []).map(rowFromOsm).filter(Boolean) as any[]
+      if (rows.length || !data.remark) return rows
     } catch (e) {
       lastErr = String(e)
     }
@@ -182,23 +193,25 @@ async function fetchGooglePlaces(lat: number, lng: number, radius: number) {
   const types = ['restaurant', 'cafe', 'bakery', 'meal_takeaway', 'supermarket', 'pharmacy', 'store']
   const byPlace = new Map<string, any>()
 
-  for (const type of types) {
+  const batches = await Promise.all(types.map(async (type) => {
     try {
       const url = new URL('https://maps.googleapis.com/maps/api/place/nearbysearch/json')
       url.searchParams.set('location', `${lat},${lng}`)
       url.searchParams.set('radius', String(Math.min(radius, 5000)))
       url.searchParams.set('type', type)
       url.searchParams.set('key', key)
-      const resp = await fetch(url.toString(), { signal: AbortSignal.timeout(12000) })
-      if (!resp.ok) continue
+      const resp = await fetch(url.toString(), { signal: AbortSignal.timeout(4500) })
+      if (!resp.ok) return []
       const data = await resp.json()
-      for (const p of data.results || []) {
+      return data.results || []
+    } catch {
+      return []
+    }
+  }))
+  for (const [index, type] of types.entries()) {
+      for (const p of batches[index]) {
         if (!p.place_id || !p.name || !p.geometry?.location) continue
         if (byPlace.has(p.place_id)) continue
-        const photoRef = p.photos?.[0]?.photo_reference
-        const photoUrl = photoRef
-          ? `https://maps.googleapis.com/maps/api/place/photo?maxwidth=800&photo_reference=${photoRef}&key=${key}`
-          : null
         const meta = metaFor(
           type === 'meal_takeaway' ? 'fast_food' : type === 'store' ? 'convenience' : type,
         )
@@ -229,9 +242,6 @@ async function fetchGooglePlaces(lat: number, lng: number, radius: number) {
               google_place_id: p.place_id,
               google_rating: p.rating ?? null,
               google_reviews: p.user_ratings_total ?? null,
-              google_photo_url: photoUrl,
-              cover_url: photoUrl,
-              profile_url: photoUrl,
               about: [p.vicinity, p.rating != null ? `★ ${p.rating}` : null, p.types?.[0]]
                 .filter(Boolean)
                 .join(' · '),
@@ -242,9 +252,6 @@ async function fetchGooglePlaces(lat: number, lng: number, radius: number) {
           is_active: true,
         })
       }
-    } catch (_) {
-      /* optional enrichment */
-    }
   }
 
   // Details pass for website/phone (cap to keep latency reasonable)
@@ -258,7 +265,7 @@ async function fetchGooglePlaces(lat: number, lng: number, radius: number) {
         url.searchParams.set('place_id', pid)
         url.searchParams.set('fields', 'formatted_phone_number,international_phone_number,website,url,opening_hours')
         url.searchParams.set('key', key)
-        const resp = await fetch(url.toString(), { signal: AbortSignal.timeout(8000) })
+        const resp = await fetch(url.toString(), { signal: AbortSignal.timeout(3500) })
         if (!resp.ok) return
         const data = await resp.json()
         const r = data.result || {}
@@ -284,6 +291,9 @@ async function fetchGooglePlaces(lat: number, lng: number, radius: number) {
 
 function mergeRows(a: any[], b: any[]) {
   const out = new Map<string, any>()
+  const populated = (row: Record<string, unknown> = {}) => Object.fromEntries(
+    Object.entries(row).filter(([, value]) => value != null && value !== ''),
+  )
   const keyOf = (r: any) => {
     if (r.osm_id) return r.osm_id
     return `${r.name}|${Number(r.lat).toFixed(4)}|${Number(r.lng).toFixed(4)}`
@@ -311,15 +321,15 @@ function mergeRows(a: any[], b: any[]) {
           ...base,
           tags: {
             ...(base.tags || {}),
-            ...(r.tags || {}),
-            social: { ...(base.tags?.social || {}), ...(r.tags?.social || {}) },
+            ...populated(r.tags),
+            social: { ...(base.tags?.social || {}), ...populated(r.tags?.social) },
             profile_source: base.tags?.profile_source === 'osm' && r.tags?.profile_source === 'google_places'
               ? 'hybrid'
               : (r.tags?.profile_source || base.tags?.profile_source),
             cover_url: base.tags?.cover_url || r.tags?.cover_url || r.tags?.google_photo_url,
             profile_url: base.tags?.profile_url || r.tags?.profile_url || r.tags?.google_photo_url,
           },
-          address: { ...(base.address || {}), ...(r.address || {}) },
+          address: { ...(base.address || {}), ...populated(r.address) },
         })
       } else {
         out.set(k, r)
@@ -327,8 +337,8 @@ function mergeRows(a: any[], b: any[]) {
     } else {
       out.set(k, {
         ...prev,
-        tags: { ...(prev.tags || {}), ...(r.tags || {}) },
-        address: { ...(prev.address || {}), ...(r.address || {}) },
+        tags: { ...(prev.tags || {}), ...populated(r.tags) },
+        address: { ...(prev.address || {}), ...populated(r.address) },
       })
     }
   }
@@ -342,7 +352,7 @@ serve(async (req) => {
     const body = await req.json().catch(() => ({}))
     const lat = Number(body.lat)
     const lng = Number(body.lng)
-    if (!isFinite(lat) || !isFinite(lng)) {
+    if (body.lat == null || body.lng == null || !isFinite(lat) || !isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
       return new Response(JSON.stringify({ error: 'lat and lng required' }), { status: 400, headers: cors })
     }
 
@@ -358,7 +368,36 @@ serve(async (req) => {
       fetchOverpass(lat, lng, radius).catch(() => [] as any[]),
       fetchGooglePlaces(lat, lng, radius).catch(() => [] as any[]),
     ])
-    const rows = mergeRows(osmRows, gglRows)
+    const center = { lat, lng }
+    const catalogue = businessVendorsNear(lat, lng, radius)
+    const catalogueRows = catalogue.map(vendor => ({
+      id: vendor.id,
+      osm_id: 'catalogue_' + vendor.id,
+      name: vendor.name,
+      emoji: vendor.emoji,
+      category: vendor.category,
+      lat: vendor.lat,
+      lng: vendor.lng,
+      address: { street: vendor.streetAddress, phone: vendor.phone, website: vendor.website, email: vendor.email },
+      tags: {
+        source: 'published-catalogue',
+        profile_url: vendor.logo,
+        opening_hours: vendor.hours,
+        external_ordering: vendor.externalOrdering === true,
+      },
+      items: vendor.menu,
+      delivery_enabled: false,
+      is_active: true,
+    }))
+    const providerRows = mergeRows(osmRows, gglRows)
+      .filter(row => distanceMetres(center, row) <= radius && !catalogue.some(vendor => sameBusinessVendor(vendor, {
+        ...row,
+        phone: row.address?.phone || row.tags?.phone,
+        website: row.address?.website || row.tags?.website,
+      })))
+      .sort((a, b) => distanceMetres(center, a) - distanceMetres(center, b))
+      .slice(0, 250)
+    const rows = [...catalogueRows, ...providerRows]
 
     const sbUrl = Deno.env.get('SUPABASE_URL') ?? ''
     const sbKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
@@ -372,7 +411,7 @@ serve(async (req) => {
       const { data: existing, error: readError } = await sb.from('vendors').select('osm_id').in('osm_id', ids)
       if (readError) throw readError
       const known = new Set((existing || []).map(r => r.osm_id))
-      const fresh = rows.filter(r => !known.has(r.osm_id)).map(r => ({ ...r, id: r.osm_id }))
+      const fresh = rows.filter(r => !known.has(r.osm_id)).map(r => ({ ...r, id: r.id || r.osm_id }))
       if (fresh.length) {
         const { error } = await sb.from('vendors').upsert(fresh, { onConflict: 'id', ignoreDuplicates: true })
         if (error) dbError = error.message
@@ -383,15 +422,20 @@ serve(async (req) => {
       const freshById = new Map(rows.map(r => [r.osm_id, r]))
       published = (data || []).map(row => {
         const observed = freshById.get(row.osm_id)
-        return { ...row, address: { ...row.address,
+        return { ...row, tags:{...observed?.tags,...row.tags,
+          profile_url:row.tags?.profile_url || observed?.tags?.profile_url,
+          cover_url:row.tags?.cover_url || observed?.tags?.cover_url}, address: { ...observed?.address, ...row.address,
           phone: row.address?.phone || observed?.address?.phone,
           website: row.address?.website || observed?.address?.website } }
       })
     }
-    const vendors = published.map(r => ({
+    const vendors = published.sort((a, b) => distanceMetres(center, a) - distanceMetres(center, b)).map(r => ({
       id:r.id || r.osm_id, name:r.name, category:r.category, emoji:r.emoji, lat:r.lat, lng:r.lng,
-      phone:r.address?.phone, website:r.address?.website, menu:r.items || [],
-      logo:r.tags?.profile_url, cover:r.tags?.cover_url
+      phone:r.address?.phone || r.tags?.phone, website:r.address?.website || r.tags?.website,
+      email:r.address?.email || r.tags?.email, hours:r.tags?.opening_hours,
+      streetAddress:[r.address?.street,r.address?.housenumber,r.address?.city].filter(Boolean).join(' '),
+      menu:r.items || [], logo:r.tags?.profile_url, cover:r.tags?.cover_url,
+      externalOrdering:r.tags?.external_ordering === true, src:r.tags?.source, osmRef:r.osm_id, cuisine:r.tags?.cuisine
     }))
 
     return new Response(
@@ -399,7 +443,7 @@ serve(async (req) => {
         ok: true,
         count: rows.length,
         upserted,
-        sources: { osm: osmRows.length, google: gglRows.length },
+        sources: { osm: osmRows.length, google: gglRows.length, catalogue: catalogueRows.length },
         dbError,
         vendors,
       }),
