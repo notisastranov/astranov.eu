@@ -3,9 +3,11 @@
   if (window.SNAuth) return;
   var SB = "https://lkoatrkhuigdolnjsbie.supabase.co";
   var ANON = "";
+  var authOrigin = SB;
   function loadCfg(cb) {
     fetch("/api/public-config").then(function (r) { return r.json(); }).then(function (j) {
       if (j && j.sb) SB = j.sb;
+      authOrigin = j?.authUrl === "https://auth.astranov.eu" ? j.authUrl : SB;
       if (j && j.anon) ANON = j.anon;
       if (cb) cb();
     }).catch(function () { if (cb) cb(); });
@@ -155,6 +157,11 @@
     if (t && !read("sn:access", "")) write("sn:access", t);
     return t || "";
   }
+  function authStatus(message) {
+    var status=document.getElementById("sn-auth-status");
+    if (status) status.textContent=message;
+    else talk(message);
+  }
   function google(extra) {
     loadCfg(function () {
       var dest = "https://astranov.eu/?auth=google";
@@ -167,15 +174,14 @@
       var scopes = "email profile";
       if (extra) scopes += " " + extra;
       challenge(ver).then(function (ch) {
-        location.href = SB + "/auth/v1/authorize?provider=google"
+        location.href = authOrigin + "/auth/v1/authorize?provider=google"
           + "&redirect_to=" + encodeURIComponent(dest)
           + "&scopes=" + encodeURIComponent(scopes)
           + "&code_challenge=" + encodeURIComponent(ch)
           + "&code_challenge_method=S256"
           + (ANON ? "&apikey=" + encodeURIComponent(ANON) : "");
       }).catch(function () {
-        location.href = SB + "/auth/v1/authorize?provider=google&redirect_to=" + encodeURIComponent(dest)
-          + "&scopes=" + encodeURIComponent(scopes);
+        authStatus("Google sign-in could not start. Reload Astranov.eu and try again.");
       });
     });
   }
@@ -189,7 +195,7 @@
       var dest = location.origin + "/?auth=x";
       write("sn:auth-back", location.href.split("#")[0]);
       talk("Opening X…");
-      location.href = SB + "/auth/v1/authorize?provider=twitter&redirect_to=" + encodeURIComponent(dest)
+      location.href = authOrigin + "/auth/v1/authorize?provider=twitter&redirect_to=" + encodeURIComponent(dest)
         + (ANON ? "&apikey=" + encodeURIComponent(ANON) : "");
     });
   }
@@ -197,7 +203,7 @@
     var t = token();
     write("sn:user", ""); write("sn:access", ""); write("sn:pkce", ""); write("sn:yt", "");
     setCook("sn_at", "", 0); setCook("sn_rt", "", 0); setCook("sn_pkce", "", 0); setCook("sn_back", "", 0);
-    if (t) fetch(SB + "/auth/v1/logout", { method: "POST", headers: headers({ Authorization: "Bearer " + t }) }).catch(function () {});
+    if (t) fetch(authOrigin + "/auth/v1/logout", { method: "POST", headers: headers({ Authorization: "Bearer " + t }) }).catch(function () {});
     paintMe();
     if (window.SN && SN.paintMoney) SN.paintMoney();
     window.dispatchEvent(new Event("spacenet:signed-out"));
@@ -208,27 +214,29 @@
     var password = (document.getElementById("sn-pass") || {}).value || "";
     return { email: String(email).trim(), password: String(password) };
   }
-  function finishSession(j, email) {
-    if (j && j.access_token) { remember(j); return takeUser(j.access_token); }
-    if (j && (j.id || j.user) && !j.access_token) {
-      talk("That path still waits on a mail confirmation. Use Google. It verifies the id with no SMS and no mail from Astranov.");
-      return Promise.resolve(false);
-    }
-    talk((j && (j.error_description || j.msg || j.error_code || j.error)) || "Account did not open.");
-    return Promise.resolve(false);
-  }
   function mailUp() {
-    var b = mailFields();
-    if (!b.email || b.password.length < 8) { talk("Email, and a password of 8 characters."); return; }
-    loadCfg(function () {
-      talk("Opening the account…");
-      fetch(SB + "/auth/v1/signup", {
-        method: "POST",
-        headers: headers(),
-        body: JSON.stringify({ email: b.email, password: b.password })
-      }).then(function (r) { return r.json(); }).then(function (j) {
-        return finishSession(j, b.email);
-      }).then(function () { fillBody(); paintMe(); }).catch(function () { talk("Account did not open."); });
+    var fields=mailFields();
+    if (!fields.email || fields.password.length<8) {authStatus("Enter your email and a password with at least 8 characters.");return;}
+    loadCfg(async function () {
+      authStatus("Creating your account…");
+      try {
+        var redirect=encodeURIComponent("https://astranov.eu/?auth=email");
+        var response=await fetch(authOrigin+"/auth/v1/signup?redirect_to="+redirect,{
+          method:"POST",headers:{apikey:ANON,"Content-Type":"application/json"},
+          body:JSON.stringify(fields)
+        });
+        var result=await response.json();
+        if (response.ok && result.access_token) {
+          remember(result);
+          if (await takeUser(result.access_token)) {
+            document.getElementById("sn-me-sheet")?.classList.remove("on");return;
+          }
+        }
+        authStatus(response.ok ? "Check your inbox for an account confirmation link." :
+          "Account setup could not finish. Try signing in or continue with Google.");
+      } catch {
+        authStatus("Account setup is temporarily unavailable. Try again.");
+      }
     });
   }
   function password(email, pass) {
@@ -237,7 +245,7 @@
     if (!email || !pass) return Promise.resolve({ ok: false, error: "Email and password." });
     return new Promise(function (resolve) {
       loadCfg(function () {
-        fetch(SB + "/auth/v1/token?grant_type=password", {
+        fetch(authOrigin + "/auth/v1/token?grant_type=password", {
           method: "POST",
           headers: headers(),
           body: JSON.stringify({ email: email, password: pass })
@@ -255,16 +263,22 @@
   }
   function mailIn() {
     var b = mailFields();
-    password(b.email, b.password).then(function (res) {
-      if (!res.ok) talk(res.error || "Sign-in refused.");
-      fillBody(); paintMe();
+    if (!b.email || !b.password) {authStatus("Enter your email and password.");return;}
+    authStatus("Signing in…");
+    password(b.email,b.password).then(function (res) {
+      if (res.ok) {
+        paintMe();
+        document.getElementById("sn-me-sheet")?.classList.remove("on");
+      } else {
+        authStatus("Sign-in could not finish. Check your email and password or continue with Google.");
+      }
     });
   }
   function setPassword(pw) {
     pw = String(pw || "");
     if (pw.length < 8) return Promise.resolve({ ok: false, error: "8 characters." });
     if (!token()) return Promise.resolve({ ok: false, error: "Sign in with Google first." });
-    return fetch(SB + "/auth/v1/user", {
+    return fetch(authOrigin + "/auth/v1/user", {
       method: "PUT",
       headers: headers(),
       body: JSON.stringify({ password: pw })
@@ -277,7 +291,7 @@
     if (!/^\+[1-9]\d{6,14}$/.test(phone)) return "Enter the number with its country code.";
     if (!token()) return "Sign in first.";
     try {
-      var response = await fetch(SB + "/auth/v1/" + (code ? "verify" : "user"), {
+      var response = await fetch(authOrigin + "/auth/v1/" + (code ? "verify" : "user"), {
         method: code ? "POST" : "PUT", headers: headers(),
         body: JSON.stringify(code ? { phone: phone, token: code, type: "phone_change" } : { phone: phone, channel: "whatsapp" })
       });
@@ -298,7 +312,7 @@
   function takeUser(at, quiet) {
     write("sn:access", at);
     setCook("sn_at", at, 2592000);
-    return fetch(SB + "/auth/v1/user", { headers: { apikey: ANON, Authorization: "Bearer " + at } })
+    return fetch(authOrigin + "/auth/v1/user", { headers: { apikey: ANON, Authorization: "Bearer " + at } })
       .then(function (r) { return r.json(); })
       .then(function (u) {
         if (u && u.email) { saveUser(u); if (!quiet) talk("Signed in as " + u.email + "."); return true; }
@@ -313,7 +327,8 @@
     var hq = new URLSearchParams(hash);
     var err = search.get("error_description") || search.get("error") || hq.get("error_description") || hq.get("error");
     if (err) {
-      talk("Google: " + err);
+      openMe();
+      authStatus("Sign-in could not finish. Please try again.");
       history.replaceState({}, "", location.pathname);
       return Promise.resolve(false);
     }
@@ -332,7 +347,7 @@
       var body = ver
         ? { grant_type: "pkce", auth_code: code, code_verifier: ver }
         : { grant_type: "authorization_code", code: code, redirect_uri: location.origin + "/?auth=google" };
-      return fetch(SB + "/auth/v1/token?grant_type=" + encodeURIComponent(body.grant_type), {
+      return fetch(authOrigin + "/auth/v1/token?grant_type=" + encodeURIComponent(body.grant_type), {
         method: "POST",
         headers: { apikey: ANON, "Content-Type": "application/json" },
         body: JSON.stringify(body)
@@ -376,7 +391,7 @@
           if (ok) { resolve(user()); return; }
           var rt = getCook("sn_rt");
           if (!rt) { dropQuiet(); resolve(null); return; }
-          fetch(SB + "/auth/v1/token?grant_type=refresh_token", {
+          fetch(authOrigin + "/auth/v1/token?grant_type=refresh_token", {
             method: "POST",
             headers: { apikey: ANON, "Content-Type": "application/json" },
             body: JSON.stringify({ refresh_token: rt })
@@ -467,10 +482,16 @@
         ? '<input id="sn-newpass" type="password" placeholder="Astranov password" autocomplete="new-password"/>' +
           '<button type="button" class="go" data-act="set-pass">SET ASTRANOV PASSWORD</button>' +
           '<button type="button" class="go" data-act="out">SIGN OUT</button>'
-        : '<button type="button" class="go" data-act="google">GOOGLE</button>' +
-          '<input id="sn-mail" type="email" placeholder="Astranov email" autocomplete="username"/>' +
-          '<input id="sn-pass" type="password" placeholder="Astranov password" autocomplete="current-password"/>' +
-          '<button type="button" class="go" data-act="mail-in">SIGN IN</button>');
+        : '<p class="sn-auth-intro">Use Google or your Astranov email account.</p>' +
+          '<button type="button" class="go sn-google-sign-in" data-act="google">Continue with Google</button>' +
+          '<form id="sn-email-form" class="sn-signin-form">' +
+          '<label for="sn-mail">Email address</label><input id="sn-mail" type="email" autocomplete="username" required/>' +
+          '<label for="sn-pass">Password</label><input id="sn-pass" type="password" autocomplete="current-password" required/>' +
+          '<button type="submit" class="go primary">Sign in with email</button>' +
+          '<button type="button" class="go sn-create-account" data-act="mail-up">Create an account</button></form>' +
+          '<nav class="sn-auth-policies" aria-label="Account policies"><a href="/privacy">Privacy</a><a href="/terms">Terms</a></nav>') +
+      '<p id="sn-auth-status" role="status"></p>';
+    if (!inNow) body.querySelector(".who")?.remove();
   }
   function openMe() {
     css();
@@ -478,7 +499,12 @@
     if (!sh) {
       sh = document.createElement("div");
       sh.id = "sn-me-sheet";
-      sh.innerHTML = '<div class="bg" data-act="close"></div><div class="card"><div class="bar"><b class="ttl">YOU</b><button type="button" class="x" data-act="close">✕</button></div><div id="sn-me-body"></div></div>';
+      sh.innerHTML = '<div class="bg" data-act="close"></div><div class="card" role="dialog" aria-modal="true" aria-labelledby="sn-auth-title">' +
+        '<div class="bar"><img class="sn-auth-mark" src="/icon-192.png" alt=""><b class="ttl" id="sn-auth-title">Sign in to Astranov</b>' +
+        '<button type="button" class="x" data-act="close" aria-label="Close sign-in">×</button></div><div id="sn-me-body"></div></div>';
+      sh.addEventListener("submit",function (event) {
+        if (event.target.id==="sn-email-form") {event.preventDefault();mailIn();}
+      });
       document.body.appendChild(sh);
       sh.addEventListener("click", function (e) {
         var b = e.target.closest("[data-act]");
@@ -500,6 +526,8 @@
     }
     fillBody();
     sh.classList.add("on");
+    sh.querySelector("#sn-auth-title").textContent=user()?.email?"Astranov account":"Sign in to Astranov";
+    sh.querySelector(".sn-google-sign-in, .x")?.focus();
   }
   function boot() {
     css();
@@ -510,7 +538,7 @@
       btn.addEventListener("click", function (e) {
         e.preventDefault();
         e.stopPropagation();
-        if (!window.SN || !SN.openOwnProfile || !SN.openOwnProfile()) openMe();
+        if (!user()?.email || !window.SN || !SN.openOwnProfile || !SN.openOwnProfile()) openMe();
       });
     }
     var search = new URLSearchParams(location.search);
@@ -525,7 +553,7 @@
     var at=token(), current=user();
     if(!at || document.hidden || !SB || !ANON) return;
     try {
-      var response=await fetch(SB+"/auth/v1/user",{headers:{apikey:ANON,Authorization:"Bearer "+at},cache:"no-store"});
+      var response=await fetch(authOrigin+"/auth/v1/user",{headers:{apikey:ANON,Authorization:"Bearer "+at},cache:"no-store"});
       if(!response.ok) return;
       var latest=await response.json();
       if(token()!==at || !latest.id) return;
@@ -550,7 +578,22 @@
     if(response.status===401) return {error:"auth_required"};
     return null;
   }
-  window.SNAuth = {checkoutRpc:checkoutRpc, verifyPhone: verifyPhone, activeRoles: activeRoles, toggleRole: toggleRole, google: google, mailIn: mailIn, mailUp: mailUp, password: password, setPassword: setPassword, remember: remember, session: session, youtube: youtube, yt: yt, x: x, out: out, savePhone: savePhone, user: user, token: token, boot: boot, paint: paintMe, open: openMe };
+  async function walletBalance(account) {
+    var at=token();
+    if (!at || !account || user()?.id!==account) return null;
+    if (!ANON) await new Promise(resolve=>loadCfg(resolve));
+    if (!ANON || token()!==at) return null;
+    var query=new URLSearchParams({select:"balance",user_id:"eq."+account,limit:"1"});
+    var response=await fetch(SB+"/rest/v1/balance_ledger?"+query,{
+      headers:headers(),cache:"no-store",signal:AbortSignal.timeout(5500)
+    }).catch(()=>null);
+    if (!response?.ok || token()!==at || user()?.id!==account) return null;
+    var rows=await response.json().catch(()=>null);
+    if (!Array.isArray(rows)) return null;
+    var cents=Math.round(Number(rows[0]?.balance || 0)*100);
+    return Number.isSafeInteger(cents) ? cents : null;
+  }
+  window.SNAuth = {walletBalance:walletBalance, checkoutRpc:checkoutRpc, verifyPhone: verifyPhone, activeRoles: activeRoles, toggleRole: toggleRole, google: google, mailIn: mailIn, mailUp: mailUp, password: password, setPassword: setPassword, remember: remember, session: session, youtube: youtube, yt: yt, x: x, out: out, savePhone: savePhone, user: user, token: token, boot: boot, paint: paintMe, open: openMe };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
   else boot();
 })();
