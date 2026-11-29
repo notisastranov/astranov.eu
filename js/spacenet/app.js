@@ -1,5 +1,5 @@
 /*
- * SpaceNet 4490
+ * SpaceNet 4491
  *
  * Astranov Script is the project's name for this stack:
  * - JavaScript for the SpaceNet browser app and Node.js API handlers.
@@ -11,7 +11,7 @@
  */
 (function () {
   "use strict";
-  var VER = "4490";
+  var VER = "4491";
   var INTRO_MS = 13000;
   var LAND = [], BORDERS = [];
   function unpackLines(pack) {
@@ -116,10 +116,11 @@
   var STAGES = ["ACCEPT", "PICKUP HANDOFF", "IN TRANSIT", "DELIVERED", "RECEIVED"];
   var view = { cx: 0, cy: 0, scale: 120, w: 1, h: 1 };
   var SIDEREAL_DAY_S = 86164.0905;
+  var globeMotionPreference = matchMedia("(prefers-reduced-motion: reduce)");
   var earthOpenTime = performance.now();
   var earthStartPhase = ((Date.now() / 1000) % SIDEREAL_DAY_S) * 2 * Math.PI / SIDEREAL_DAY_S;
   // Keep the starting meridian aligned to sidereal time, then animate at viewing speed.
-  var globeDaySeconds = matchMedia("(prefers-reduced-motion: reduce)").matches ? SIDEREAL_DAY_S : 300;
+  var globeDaySeconds = globeMotionPreference.matches ? SIDEREAL_DAY_S : 300;
   var listPt = null;
   var listAlt = "street";
   function loadActors() {
@@ -7103,16 +7104,26 @@
       context:String(row.context || "").slice(0,240),kind:String(row.kind || "").slice(0,40)};
   }
   function readGlobeView() {
-    var defaults={borders:true,labels:true,grid:false,news:false,sweep:false,saved:true};
+    var defaults={borders:true,labels:true,grid:false,news:true,sweep:true,saved:true};
     var stored;
     try { stored=JSON.parse(localStorage.getItem("sn:globe-view")) || {}; } catch { stored={}; }
     for (var key of Object.keys(defaults)) {
       if (typeof stored.layers?.[key]==="boolean") defaults[key]=stored.layers[key];
     }
-    return {layers:defaults,places:Array.isArray(stored.places) ? stored.places.map(normalizeGlobePlace).filter(Boolean).slice(0,100) : [],
+    return {layers:defaults,rotation:stored.rotation==="normal" ? "normal" : "device",
+      places:Array.isArray(stored.places) ? stored.places.map(normalizeGlobePlace).filter(Boolean).slice(0,100) : [],
       topics:Array.isArray(stored.topics) ? stored.topics.filter(q=>typeof q==="string" && q.trim() && q.length<=100).slice(0,100) : []};
   }
   var globeView=readGlobeView(), globePlaceResults=[], globePreview=null, globeInspected=null, globePinElements=[];
+  function syncGlobeRotation() {
+    var seconds=globeMotionPreference.matches && globeView.rotation==="device" ? SIDEREAL_DAY_S : 300;
+    if (seconds===globeDaySeconds) return;
+    earthStartPhase=earthSpin();
+    earthOpenTime=performance.now();
+    globeDaySeconds=seconds;
+  }
+  syncGlobeRotation();
+  globeMotionPreference.addEventListener?.("change",syncGlobeRotation);
   function globalViewActive() { return tierI===2 && !cityOn && !regionLevel; }
   function saveGlobeView() {
     try {localStorage.setItem("sn:globe-view",JSON.stringify(globeView));return true;}
@@ -7149,8 +7160,18 @@
       '<fieldset class="globe-layer-options"><legend>Show on globe</legend>'+
       Object.entries(globeLayers).map(([id,label])=>'<label><input type="checkbox" value="'+id+'"'+
         (globeView.layers[id] ? " checked" : "")+'> '+label+'</label>').join("")+'</fieldset>'+
+      '<label class="globe-rotation-option">Globe rotation <select id="sn-globe-rotation">'+
+      '<option value="device">Device setting</option><option value="normal">Normal speed</option></select></label>'+
       '<details class="globe-saved" open><summary>Saved places and topics</summary><div id="sn-globe-saved"></div></details>');
+    drawerBeforePlacement={height:collapsedDrawerH(),scroll:0};
     var form=$("sn-globe-search"), revision=0;
+    var rotation=$("sn-globe-rotation");
+    rotation.value=globeView.rotation;
+    rotation.onchange=function() {
+      globeView.rotation=rotation.value==="normal" ? "normal" : "device";
+      syncGlobeRotation();
+      globeFeedback(saveGlobeView() ? "" : "Rotation speed is available for this visit.");
+    };
     globePlaceResults=[];
     paintSavedGlobeItems();
     $("sheet").querySelector(".globe-layer-options").onchange=function(event) {
@@ -9247,7 +9268,7 @@
     if (navigator.serviceWorker) {
       try { navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(function () {}); } catch (e) {}
     }
-    window.__SN_4490 = true;
+    window.__SN_4491 = true;
     window.SN = {
       talk: talk, say: say, cam: cam,
       getMap: function () { return map; },
