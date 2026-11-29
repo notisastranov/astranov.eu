@@ -4,13 +4,13 @@
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no"/>
 <title>Astranov SpaceNet</title>
-<meta name="astranov-build" content="4487"/>
+<meta name="astranov-build" content="4488"/>
 <meta name="theme-color" content="#02040a"/>
 <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate"/>
 <link rel="manifest" href="/manifest.webmanifest"/>
 <link rel="apple-touch-icon" href="/apple-touch-icon.png"/>
 <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png"/>
-<link rel="stylesheet" href="/js/vendor/leaflet.css?v=4487"/>
+<link rel="stylesheet" href="/js/vendor/leaflet.css?v=4488"/>
 <style>
 :root{
   --bg:#02040a; --fg:#e8fbff; --muted:#8ec8d8; --accent:#4df0ff;
@@ -262,6 +262,24 @@ body.delivery-flash::after{content:"";position:fixed;inset:0;z-index:85;pointer-
 }
 
 body.drawer-covers-map-controls :is(#gps,#sn-me,#sn-radar){visibility:hidden}
+#sn-globe-options{position:fixed;z-index:52;right:calc(var(--safe-r) + var(--ctrl) + var(--gap));bottom:calc(var(--safe-b) + var(--drawer-h) + var(--gap));min-height:var(--ctrl);margin:0;padding:0 10px;border-radius:10px;background:#081e30;color:#bdedff;border:1px solid #4ba5be;font-size:12px;font-weight:750}
+#sn-globe-options[hidden],body.drawer-covers-map-controls #sn-globe-options{display:none}
+#sn-globe-pins{position:fixed;inset:0;z-index:34;pointer-events:none}
+#sn-globe-pins[hidden],.globe-pin[hidden]{display:none}
+.globe-pin{position:absolute;left:0;top:0;display:grid;place-items:center;width:29px;height:29px;margin:-14px 0 0 -14px;padding:0;border-radius:50%;border:1px solid #ffe096;background:#332512;color:#ffeb9f;box-shadow:0 0 12px #f9bc5277;pointer-events:auto;font:18px/1 system-ui}
+.globe-pin.preview{border-color:#67e3ff;background:#092333;color:#9af1ff;box-shadow:0 0 10px #5de1ff77;font-size:12px}
+.globe-layer-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(132px,1fr));gap:4px 8px;margin:10px 0;padding:8px 10px;border:1px solid #35576d;border-radius:8px}
+.globe-layer-options legend{font-weight:700;color:#c8f3ff}
+.globe-layer-options label{display:flex;align-items:center;gap:5px;min-height:29px;font-size:13px}
+.globe-layer-options input{accent-color:#50d8f0}
+.globe-actions{display:flex;flex-wrap:wrap;align-items:center;gap:4px 7px}
+.globe-actions .sheet-go{margin:2px 0}
+.globe-result{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 12px;padding:6px 0;border-bottom:1px solid #234355}
+.globe-result small{display:block;color:var(--muted)}
+.globe-result [aria-pressed="true"]{color:#ffe8a2;border-color:#ffc768}
+.globe-saved{margin-top:12px}
+.globe-saved summary{cursor:pointer;color:#bce8f7;font-weight:700}
+#drawer.open:has(#sn-globe-search) #search{display:none}
 
 /* Drawer: drag pill + search/mic header + scrollable sheet */
 #drawer{
@@ -673,6 +691,8 @@ textarea.field,#sn-support-matter{min-height:88px}
 <button id="sn-radar" class="radar-face" type="button" aria-label="Radar" aria-expanded="false" aria-controls="radar-section"><span class="radar-sweep"></span><span id="sn-radar-blips" class="radar-blips"></span></button>
 <button type="button" id="sn-me" aria-label="Login"><span class="ph">IN</span></button>
 <button type="button" id="gps" aria-label="GPS">GPS</button>
+<button type="button" id="sn-globe-options" aria-label="Globe layers" aria-controls="sheet" data-act="globe-options" hidden>Globe layers</button>
+<div id="sn-globe-pins" aria-label="Globe places" hidden></div>
 
 <div id="drawer" aria-label="Sheet">
   <div id="cli-drag" class="sn-trivial-law" aria-hidden="true"></div>
@@ -746,10 +766,10 @@ textarea.field,#sn-support-matter{min-height:88px}
 <div id="toast" role="status"></div>
 <div id="line" role="status"></div>
 
-<script src="/js/vendor/leaflet.js?v=4487"></script>
-<script src="/js/spacenet/partners/types.js?v=4487"></script>
-<script src="/js/spacenet/partners/client.js?v=4487"></script>
-<script src="/js/spacenet/app.js?v=4487"></script>
-<script src="/js/spacenet/auth.js?v=4487"></script>
+<script src="/js/vendor/leaflet.js?v=4488"></script>
+<script src="/js/spacenet/partners/types.js?v=4488"></script>
+<script src="/js/spacenet/partners/client.js?v=4488"></script>
+<script src="/js/spacenet/app.js?v=4488"></script>
+<script src="/js/spacenet/auth.js?v=4488"></script>
 </body>
 </html>
