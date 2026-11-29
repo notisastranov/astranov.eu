@@ -1,5 +1,5 @@
 /*
- * SpaceNet 4485
+ * SpaceNet 4486
  *
  * Astranov Script is the project's name for this stack:
  * - JavaScript for the SpaceNet browser app and Node.js API handlers.
@@ -11,7 +11,7 @@
  */
 (function () {
   "use strict";
-  var VER = "4485";
+  var VER = "4486";
   var INTRO_MS = 13000;
   var LAND = [], BORDERS = [];
   function unpackLines(pack) {
@@ -142,8 +142,7 @@
   }
   function needLogin(why) {
     say((why || "LOGIN first.") + "");
-    if (window.SNAuth && SNAuth.google) SNAuth.google();
-    else if (window.SNAuth && SNAuth.open) SNAuth.open();
+    if (window.SNAuth && SNAuth.open) SNAuth.open();
   }
   function isProductBug(text) {
     var t = String(text || "").toLowerCase();
@@ -210,10 +209,63 @@
     paintMoney();
     return n;
   }
-  function topUp(rail, eur) {
-    if (!signed()) { needLogin("LOGIN to top up AV€."); return; }
-    eur = Math.round(Number(eur) * 100) / 100;
-    if (!isFinite(eur) || eur < 1) { say("Type how many euro."); return; }
+  var walletReadAccount="", walletReadCents=null, walletReadVersion=0;
+  var walletReads=new Set();
+  var lowWalletCents=1000;
+  function walletMoney(cents) {
+    return (cents/100).toLocaleString(undefined,{maximumFractionDigits:2});
+  }
+  function walletValue(account) {
+    return account && walletReadAccount===account ? walletReadCents : null;
+  }
+  function setWalletValue(account,cents) {
+    if (!account || account!==checkoutAccount() || !Number.isSafeInteger(cents)) return;
+    walletReadAccount=account;
+    walletReadCents=cents;
+    walletReadVersion++;
+    paintMoney();
+    if ($("sn-wallet-readout")) $("sn-wallet-readout").textContent=walletMoney(cents)+" AV€ in wallet";
+  }
+  async function refreshWalletBalance() {
+    var account=checkoutAccount();
+    if (!account || walletReads.has(account) || !window.SNAuth?.walletBalance) return;
+    walletReads.add(account);
+    var revision=walletReadVersion;
+    try {
+      var cents=await SNAuth.walletBalance(account);
+      if (revision===walletReadVersion && Number.isSafeInteger(cents)) setWalletValue(account,cents);
+      if (account===checkoutAccount() && walletValue(account)===null && $("sn-wallet-readout")) {
+        $("sn-wallet-readout").textContent="Wallet balance is temporarily unavailable.";
+      }
+    } catch {} finally {walletReads.delete(account);}
+  }
+  function topUpAmount(raw) {
+    var amount=String(raw || "").trim().replace(",",".");
+    if (!/^\d{1,5}(?:\.\d{1,2})?$/.test(amount)) return null;
+    var cents=Math.round(Number(amount)*100);
+    return cents>=100 && cents<=5000000 ? cents : null;
+  }
+  function paypalTopUpMarkup(defaultAmount) {
+    return '<label class="wallet-topup-label" for="sn-add-eur">Amount in euros</label>' +
+      '<input id="sn-add-eur" class="field" inputmode="decimal" value="'+escHtml(defaultAmount || 10)+'" aria-describedby="sn-topup-estimate">' +
+      '<p id="sn-topup-estimate" class="wallet-topup-estimate" role="status"></p>' +
+      '<button type="button" class="sheet-go primary paypal-add-money" data-act="topup" data-rail="paypal"><span>Add money with PayPal</span></button>';
+  }
+  function paintTopUpEstimate() {
+    var input=$("sn-add-eur"), output=$("sn-topup-estimate");
+    if (!input || !output) return;
+    var cents=topUpAmount(input.value);
+    output.textContent=cents===null ? "Enter an amount from €1 to €50,000." :
+      "Pay €"+walletMoney(cents)+" · Get "+walletMoney(cents+Math.floor((cents*30+50)/100))+" AV€";
+    output.parentElement.querySelector(".paypal-add-money").disabled=cents===null;
+  }
+  function topUp(rail, eur, button) {
+    if (!signed()) { needLogin("Sign in to top up your wallet."); return; }
+    var account=checkoutAccount();
+    var cents=topUpAmount(eur);
+    if (cents===null || button?.disabled) { paintTopUpEstimate();return; }
+    eur=cents/100;
+    if (button) button.disabled=true;
     rail = String(rail || "paypal").toLowerCase();
     say("Opening " + rail + " for " + eur + " € → AV€…");
     var path = rail === "stripe" ? "/api/stripe/create-checkout" : rail === "revolut" ? "/api/revolut/create-order" : "/api/paypal/create-order";
@@ -222,13 +274,15 @@
       headers: { "Content-Type": "application/json", Authorization: "Bearer " + authToken() },
       body: JSON.stringify({ amount: eur, origin: location.origin, reference: "deposit", currency: "AV€", rail: rail, wallet_topup: rail === "paypal" })
     }).then(function (r) { return r.json(); }).then(function (j) {
+      if (account!==checkoutAccount()) return;
       var url = (j && (j.approve || j.url || j.checkout));
       if (!url) { openSheet("Wallet top-up", '<p class="note">Top-up could not start.</p>'); return; }
       if (rail === "paypal" && j.orderId) {
-        try { localStorage.setItem("sn:wallet-order", JSON.stringify({ id: j.orderId, account: checkoutAccount() })); } catch (e) {}
+        try { localStorage.setItem("sn:wallet-order", JSON.stringify({ id: j.orderId, account })); } catch (e) {}
       }
       location.href = url;
-    }).catch(function () { openSheet("Wallet top-up", '<p class="note">Top-up service unavailable.</p>'); });
+    }).catch(function () { openSheet("Wallet top-up", '<p class="note">Top-up service unavailable.</p>'); })
+      .finally(()=>{if(button?.isConnected)button.disabled=false;});
   }
   var paypalReturnPending = false;
   async function finishPayPalReturn() {
@@ -248,6 +302,7 @@
         body: JSON.stringify({ token: oid, wallet_topup: isWallet })
       });
       var result = await response.json();
+      if (isWallet && me!==checkoutAccount()) return;
       if (!response.ok || !result.ok) {
         openSheet("PayPal confirmation", '<p class="note">' + (result.error==="paypal_payee_mismatch" ? "PayPal did not confirm the SpaceNet receiving account." : response.status === 403 ? "Sign in with the account that started this top-up." :
           "Confirmation is pending. Reload to retry this payment.") + '</p>');
@@ -264,10 +319,16 @@
           }
           if (pending && pending.id === oid) localStorage.removeItem("sn:wallet-order");
         } catch (e) {}
+        if (Number.isSafeInteger(result.wallet.balance_cents)) setWalletValue(me,result.wallet.balance_cents);
+        else refreshWalletBalance();
         testCheckoutRequest();
         pullTxnsRemote();
-        openSheet("Wallet top-up confirmed", '<p class="note">' + escHtml(result.eur) + ' EUR received.' +
-          (result.wallet.bonus_cents ? ' First-deposit bonus: ' + escHtml(testCoinText(result.wallet.bonus_cents)) + ' in test credits.' : '') + '</p>');
+        var credited=result.wallet.credited_cents;
+        var bonus=result.wallet.wallet_bonus_cents;
+        openSheet("Wallet top-up confirmed",'<p>Paid €'+escHtml(walletMoney(Math.round(result.eur*100)))+'.</p>'+
+          (Number.isSafeInteger(credited)?'<p><strong>'+escHtml(walletMoney(credited))+' AV€ added</strong>'+
+            (bonus? ' including a '+escHtml(walletMoney(bonus))+' AV€ gift.':'.')+'</p>':'')+
+          (result.wallet.bonus_cents?' <p>Earlier test credit bonus: '+escHtml(testCoinText(result.wallet.bonus_cents))+'.</p>':''));
       } else {
         var jid = localStorage.getItem("sn:pay-job") || "";
         jobs.forEach(function (job) { if (job.id === jid) job.paid = true; });
@@ -297,9 +358,11 @@
     var tgt = btn.querySelector(".tgt") || btn;
     var lbl = btn.querySelector(".lbl");
     if (lbl) lbl.style.display = "none";
-    var n = avcGet();
-    tgt.textContent = n.toLocaleString("en-GB") + " AV€";
-    btn.setAttribute("aria-label", "Wallet · " + n + " AV€");
+    var balance=walletValue(checkoutAccount());
+    var low=balance!==null && balance<lowWalletCents;
+    btn.classList.toggle("wallet-low",low);
+    tgt.textContent=balance===null ? "Wallet" : walletMoney(balance)+" AV€";
+    btn.setAttribute("aria-label",tgt.textContent+(low?" · Add money":""));
   }
   function signed() {
     try {
@@ -1829,6 +1892,7 @@
       $("city").classList.remove("picking-workspace-point");
     }
     closeResourceMonitor();
+    if ($("sn-support-sheet").classList.contains("on")) setSupport(false);
     if (radarExpanded) toggleRadar();
     drawerProfile = null;
     drawerAI = false;
@@ -2053,7 +2117,7 @@
   }
   var dispatchFix, recentGpsFix, gpsFixAt = 0;
   function recordGpsFix(coords) {
-    recentGpsFix = dispatchFix = {lat:coords.latitude,lng:coords.longitude};
+    recentGpsFix = dispatchFix = {lat:coords.latitude,lng:coords.longitude,accuracy:coords.accuracy};
     gpsFixAt = Date.now();
     return recentGpsFix;
   }
@@ -2618,8 +2682,11 @@
     }
   }
   var sound = { enabled: false, master: 100, news: 65, offers: 65, ambient: 15, helper: 65 };
-  var audioContext, ambientGain, ambientFilter, ambientBand = "";
-  try { Object.assign(sound, JSON.parse(localStorage.getItem("sn:sound")) || {}); } catch (e) {}
+  var audioContext, ambientGain, ambientFilter, ambientBand = "", soundConfigured=false, deliveryFlashTimer;
+  try {
+    var savedSound = JSON.parse(localStorage.getItem("sn:sound"));
+    if (savedSound) { Object.assign(sound,savedSound); soundConfigured=true; }
+  } catch (e) {}
   function soundLevel(track) {
     return sound.enabled ? Math.max(0, Math.min(100, Number(sound[track]) || 0)) * Math.max(0,Math.min(100,Number(sound.master)||0)) / 10000 : 0;
   }
@@ -2661,7 +2728,7 @@
   function bindSound() {
     var button=$("sn-sound"), slider=$("sn-volume");
     function paint() {
-      var level=sound.enabled ? sound.master : 0;
+      var level=sound.enabled || !soundConfigured ? sound.master : 0;
       button.classList.toggle("on",level>0);
       $("sn-volume-value").value=level+"%";
       slider.value=level;
@@ -2671,6 +2738,7 @@
     slider.oninput=function() {
       sound.master=Number(slider.value);
       sound.enabled=sound.master>0;
+      soundConfigured=true;
       try {localStorage.setItem("sn:sound",JSON.stringify(sound));} catch {}
       if (sound.enabled) unlockAudio();
       if (!sound.enabled) window.speechSynthesis?.cancel();
@@ -2681,7 +2749,8 @@
       paint();
     };
     document.addEventListener("visibilitychange",syncAmbient);
-    if (sound.enabled) document.addEventListener("pointerdown",unlockAudio,{once:true});
+    document.addEventListener("pointerdown",unlockAudio,{once:true});
+    document.addEventListener("keydown",unlockAudio,{once:true});
   }
   function playOfferBeep() {
     var volume = soundLevel("offers");
@@ -2703,14 +2772,32 @@
     });
   }
   function paintOfferHud() {
-    var amount = $("sn-offer-pay");
     var countdown = $("sn-offer-time");
-    if (amount) {
-      amount.hidden = !pendingOffer;
-      if (pendingOffer) amount.textContent = Number(pendingOffer.fee).toLocaleString("en-GB") + " AV€";
-    }
     if (countdown) countdown.textContent = offerCdLeft > 0 ? offerCdLeft + " s to accept" : "";
     paintViewBtn();
+  }
+  function signalDelivery() {
+    if (document.hidden || document.body.classList.contains("delivery-flash")) return;
+    document.body.classList.add("delivery-flash");
+    clearTimeout(deliveryFlashTimer);
+    deliveryFlashTimer=setTimeout(()=>document.body.classList.remove("delivery-flash"),780);
+    var volume = soundConfigured ? sound.enabled ? sound.master/100 : 0 : 1;
+    if (!volume) return;
+    var audio = unlockAudio();
+    if (!audio) return;
+    [[185,390,0],[420,1390,.045],[805,2440,.09]].forEach(function ([from,to,delay]) {
+      var start=audio.currentTime+delay;
+      var tone=audio.createOscillator(), envelope=audio.createGain();
+      tone.type="sine";
+      tone.frequency.setValueAtTime(from,start);
+      tone.frequency.exponentialRampToValueAtTime(to,start+.35);
+      envelope.gain.setValueAtTime(.0001,start);
+      envelope.gain.exponentialRampToValueAtTime(Math.max(.0001,.27*volume),start+.045);
+      envelope.gain.exponentialRampToValueAtTime(.0001,start+.48);
+      tone.connect(envelope).connect(audio.destination);
+      tone.start(start);
+      tone.stop(start+.5);
+    });
   }
   function clearOfferCountdown() {
     clearInterval(offerCdTimer);
@@ -2722,7 +2809,7 @@
     var deadline = Date.now() + seconds * 1000;
     offerCdLeft = seconds;
     paintOfferHud();
-    playOfferBeep();
+    signalDelivery();
     offerCdTimer = setInterval(function () {
       var remaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
       if (remaining === offerCdLeft) return;
@@ -3030,10 +3117,12 @@
   }
   var orderMapMarks = [];
   var orderStatusMarks = new Map();
+  var orderCustomerMark = null;
   var orderRouteId = null;
   function clearOrderMapMarks() {
     orderMapMarks.forEach(mark => mark.remove());
     orderMapMarks = [];
+    orderCustomerMark=null;
   }
   function openOrderPeer(row,peer,label,controls) {
     var name = peer===row.driver_account ? row.driver_name : peer===row.buyer_account ? row.buyer_name : row.vendor?.name;
@@ -3068,18 +3157,16 @@
     drawRoute(from, to, job.driver, row.id);
     placeDriverOnRoute(job.driver,row);
     if (row.buyer_account && row.buyer_account!==checkoutAccount()) {
-      orderMapMarks.push(L.circleMarker([to.lat,to.lng],{
-        radius:10,color:"#8ff0bc",fillColor:"#2ba960",fillOpacity:.9,weight:2,bubblingMouseEvents:false
-      }).bindTooltip("Customer · delivery address",{direction:"top"}).addTo(map).on("click",function (event) {
+      orderCustomerMark=L.marker([to.lat,to.lng],{
+        icon:L.divIcon({className:"pin drop",html:'<span class="notice-symbol">👤</span>',iconSize:[32,32]}),
+        title:"Customer · delivery address",bubblingMouseEvents:false
+      }).addTo(map).on("click",function (event) {
         if (chooseWorkspacePoint(event.latlng)) return;
-        openOrderPeer(row,row.buyer_account,"Customer",'<p>'+escHtml(trackingText(row))+'</p>');
-      }));
-    }
-    if (!shopMarks.some(mark=>mark.options.vendorId===from.id)) {
-      orderMapMarks.push(L.marker([from.lat,from.lng],{title:from.name || "Vendor",bubblingMouseEvents:false}).addTo(map).on("click",function (event) {
-        if (chooseWorkspacePoint(event.latlng)) return;
-        openVendor({...from,discovered:true});
-      }));
+        var latest=trackedOrders.find(order=>order.id===row.id) || row;
+        openOrderPeer(latest,latest.buyer_account,"Customer",'<p>'+escHtml(trackingText(latest))+'</p>'+trackingActions(latest));
+      });
+      orderMapMarks.push(orderCustomerMark);
+      paintCustomerNotice();
     }
   }
   function paintActiveOfferCard(job, mode) {
@@ -3245,6 +3332,7 @@
   function collapsedDrawerH() { return 64; }
 
   function setSupport(on) {
+    if (on) resetMapDrawer();
     supportOn = !!on;
     var btn = $("sn-support");
     if (btn) btn.classList.toggle("on", supportOn);
@@ -3266,7 +3354,7 @@
       '<button type="button" class="sheet-go primary" data-act="support-send">SEND TO CURSOR AI</button>' +
       '<button type="button" class="sheet-go" data-act="support-peer-hint">PEER ISSUE? USE MAP MSG</button>';
     desk.classList.add("on");
-    layoutChrome();
+    setDrawerHeight(offerDrawerH());
     var ta = $("sn-support-matter");
     if (ta) ta.focus();
     say("AI support · product bugs only.");
@@ -3442,8 +3530,6 @@
     var top = 56, bot = 80, side = 20;
     if (topEl) top = Math.max(top, Math.round(topEl.bottom + 10));
     if (radar) top = Math.max(top, Math.round(radar.bottom + 8));
-    var offerPay = visRect($("sn-offer-pay"));
-    if (offerPay) top = Math.max(top, Math.round(offerPay.bottom + 8));
     if (drawer) bot = Math.max(bot, Math.round(window.innerHeight - drawer.top + 12));
     else bot = Math.max(bot, Math.round(drawerH || 70) + 16);
     if (top + bot >= window.innerHeight - 24) return;
@@ -3490,6 +3576,7 @@
     sh.classList.add("on");
     sh.scrollTop = 0;
     setDrawerHeight(Math.max(drawerH,offerDrawerH()));
+    paintTopUpEstimate();
     materialize(true);
     liftChrome();
   }
@@ -4435,7 +4522,7 @@
     }
   }
   async function submitDeliveryTransition(action,details) {
-    if (!["accept","decline","collect","complete","pickup"].includes(action)) return dispatchRequest(action,details);
+    if (!["accept","decline","ready","collect","complete","pickup"].includes(action)) return dispatchRequest(action,details);
     var account=checkoutAccount(), key=action+":"+details.id;
     var pending=recoveryRead("transitions",account) || {};
     pending[key] ||= {action,details,submitted:Date.now()};
@@ -4510,13 +4597,64 @@
       else if (account===checkoutAccount()) paintDispatchOrders();
     } finally { dispatchBusy = false; }
   }
-  var trackedOrders=[], trackingAccount="", dispatchMessage="", dispatchConnectionFailed=false;
+  var trackedOrders=[], trackingAccount="", dispatchMessage="", dispatchConnectionFailed=false, deliveryAttention=[];
+  function paintDeliveryAttention() {
+    var button=$("sn-delivery-attention"), pending=deliveryAttention[0];
+    button.hidden=!pending;
+    $("drawer").classList.toggle("delivery-pending",!!pending);
+    button.dataset.id=pending?.id || "";
+    var label=pending ? pending.vendor.name+" · "+pending.label : "";
+    if (deliveryAttention.length>1) label+=" · +"+(deliveryAttention.length-1);
+    if (button.textContent!==label) button.firstElementChild.textContent=label;
+  }
+  function paintCustomerNotice() {
+    var pending=deliveryAttention.some(item=>item.id===orderRouteId && item.phase==="deliver");
+    if (orderCustomerMark) paintPinCount(orderCustomerMark,pending ? 1 : 0,pending);
+  }
+  function updateDeliveryAttention() {
+    var account=checkoutAccount();
+    if (!account || trackingAccount!==account) return;
+    var saved=recoveryRead("delivery-attention",account) || {};
+    var next={}, pending=[];
+    var gps=Date.now()-gpsFixAt<45000 && recentGpsFix?.accuracy<=80 ? recentGpsFix : null;
+    for (var row of trackedOrders) {
+      if (row.state!=="paid" || row.driver_account!==account || !row.vendor?.id) continue;
+      var prior=saved[row.id] || {};
+      var record=next[row.id]={...prior};
+      var phase, label, urgent;
+      if (row.picked_up_at) {
+        phase="deliver";
+        label="Customer awaiting delivery";
+        urgent=!!(gps && row.drop && haversineKm(gps,row.drop)<=.12);
+      } else {
+        var km=gps ? haversineKm(gps,row.vendor) : null;
+        if (km!==null && km<=.075) record.arrived=true;
+        if (km!==null && km>=.19 && record.arrived) record.left=true;
+        phase=record.left ? "missed" : row.ready_at ? "ready" : record.arrived ? "pickup" : "";
+        urgent=phase==="ready" || phase==="missed" || phase==="pickup";
+        label={missed:"Pickup still needs confirmation",ready:"Ready for pickup",pickup:"Confirm pickup at the vendor"}[phase];
+      }
+      if (phase) pending.push({id:row.id,vendor:row.vendor,phase,label,urgent});
+    }
+    deliveryAttention=pending.sort((a,b)=>Number(b.urgent)-Number(a.urgent));
+    paintDeliveryAttention();
+    paintCustomerNotice();
+    var alert=deliveryAttention.find(item=>item.urgent && next[item.id].alerted!==item.phase);
+    if (alert && !document.hidden && !pendingOffer && !pickingDestination && !drawerPointPicker &&
+      !$("sn-sheet").classList.contains("on") && !document.activeElement?.matches("input,textarea,select")) {
+      next[alert.id].alerted=alert.phase;
+      openTrackedOrder(alert.id);
+      signalDelivery();
+    }
+    if (JSON.stringify(saved)!==JSON.stringify(next)) recoveryWrite("delivery-attention",account,Object.keys(next).length ? next : null);
+  }
   function trackingText(row) {
     var states={waiting:"Waiting for a driver",offered:"Offer sent to a driver",accepted:"Driver accepted",paid:"Driver assigned · checkout confirmed",done:"Delivery completed",pickup:"Pickup available",collected_order:"Vendor pickup confirmed",payment_failed:"Payment failed"};
     var text=states[row.state] || row.state;
     if(row.state==="paid") {
       var minutes=Math.ceil(VENDOR_PREP_MIN-(Date.now()-Date.parse(row.created))/60000);
-      text=row.picked_up_at?"Driver on the way":minutes>0?"Awaiting pickup · estimated preparation "+minutes+" min":"Awaiting pickup";
+      var action=deliveryAttention.find(item=>item.id===row.id)?.label;
+      text=action || (row.picked_up_at?"Driver on the way":row.ready_at?"Ready for pickup":minutes>0?"Awaiting pickup · estimated preparation "+minutes+" min":"Awaiting pickup");
     }
     if(row.driver && row.drop) text+=" · Driver "+Math.round(haversineKm(row.driver,row.drop)*1000)+" m from delivery";
     return text;
@@ -4531,29 +4669,29 @@
   }
   function paintOrderMapPins() {
     if (!map) return;
-    var rows = trackingAccount && trackingAccount===checkoutAccount() ? trackedOrders.filter(activeDelivery) : [];
+    var rows = trackingAccount && trackingAccount===checkoutAccount() ? trackedOrders.filter(row=>activeDelivery(row) && !row.picked_up_at) : [];
     var vendors = new Map();
     rows.forEach(function (row) {
       if (!row.vendor?.id || ![row.vendor.lat,row.vendor.lng].every(Number.isFinite)) return;
       if (!vendors.has(row.vendor.id)) vendors.set(row.vendor.id,[]);
       vendors.get(row.vendor.id).push(row);
     });
+    var shopIds=new Set(shopMarks.concat(actorMarks).map(mark=>mark.options.notificationKey));
+    for (var ref of shopIds) vendors.delete(ref);
     for (var [ref,mark] of orderStatusMarks) {
       if (!vendors.has(ref)) { mark.remove(); orderStatusMarks.delete(ref); }
     }
     for (var [ref,orders] of vendors) {
       var point = orders[0].vendor;
-      var description = orders.length + (orders.length===1 ? " delivery order · " : " delivery orders · ") + point.name;
+      var description = point.name+" · Delivery orders";
       var current = orderStatusMarks.get(ref);
-      var icon = L.divIcon({className:"sn-map-order-pin",html:""+orders.length,iconSize:[22,22],iconAnchor:[-14,26]});
       if (current) {
-        if (current.__count!==orders.length) current.setIcon(icon);
-        current.__count=orders.length;
         if (!current.getLatLng().equals([point.lat,point.lng])) current.setLatLng([point.lat,point.lng]);
+        paintNoticePin(current);
         continue;
       }
-      var orderMark = L.marker([point.lat,point.lng],{title:description,alt:description,icon,zIndexOffset:500,bubblingMouseEvents:false}).addTo(map);
-      orderMark.__count=orders.length;
+      var icon = L.divIcon({className:"sn-map-order-pin",html:'<span class="notice-symbol">🏪</span>',iconSize:[32,32]});
+      var orderMark = L.marker([point.lat,point.lng],{title:description,alt:description,icon,notificationKey:ref,zIndexOffset:500,bubblingMouseEvents:false}).addTo(map);
       orderMark.on("click",function (vendorRef,event) {
         if (chooseWorkspacePoint(event.latlng)) return;
         var active = trackedOrders.filter(row=>row.vendor?.id===vendorRef && activeDelivery(row));
@@ -4561,6 +4699,7 @@
         else if (active.length) showDrawerPlacement(active[0].vendor.name,trackingMarkup(vendorRef));
       }.bind(null,ref));
       orderStatusMarks.set(ref,orderMark);
+      paintNoticePin(orderMark);
     }
   }
   function paintDispatchOrders() {
@@ -4569,6 +4708,7 @@
     button.hidden=!account;
     button.textContent=orders.length ? "Orders · "+orders.length : "Orders";
     paintOrderMapPins();
+    shopMarks.concat(actorMarks).forEach(paintNoticePin);
     var list=$("dispatch-order-list");
     if (!list) return;
     var html='<p class="note" role="status">'+escHtml(dispatchConnectionFailed ? "Delivery connection unavailable. Reconnecting…" : dispatchMessage || (driverAvailable()
@@ -4583,6 +4723,15 @@
     paintDispatchOrders();
   }
   function trackingActions(row) {
+    var account=checkoutAccount(), id=escHtml(row.id);
+    if (row.state==="paid" && row.driver_account===account) {
+      return row.picked_up_at
+        ? '<button class="sheet-go primary" data-act="dispatch-complete" data-id="'+id+'">Confirm delivery completed</button>'
+        : '<button class="sheet-go primary" data-act="dispatch-collect" data-id="'+id+'">Picked up from vendor</button>';
+    }
+    if (row.state==="paid" && row.vendor_account===account && !row.picked_up_at && !row.ready_at) {
+      return '<button class="sheet-go primary" data-act="dispatch-ready" data-id="'+id+'">Mark ready for pickup</button>';
+    }
     return row.mine && ["waiting","pickup"].includes(row.state)
       ? '<button class="sheet-go" data-act="dispatch-pickup" data-id="'+escHtml(row.id)+'">Choose pickup</button>'+
         (row.state==="pickup" ? '<button class="sheet-go primary" data-act="dispatch-retry_delivery" data-id="'+escHtml(row.id)+'">Find a driver again</button>' : "")
@@ -4602,7 +4751,6 @@
     showDrawerPlacement(row.vendor.name,'<p role="status" id="tracking-details">'+escHtml(trackingText(row))+'</p><div id="tracking-actions">'+trackingActions(row)+'</div>' +
       orderPeerButtons(row));
     $("tracking-details").dataset.id=id;
-    if (offerActiveId===row.id) { hiddenOfferId=null; paintDrawerContent(); }
   }
   async function displayDispatch(data) {
     if (data.dispatchRevision < renderedDispatch) return;
@@ -4668,6 +4816,8 @@
       orderGuidance("");
       if (dispatchView === key && offerActiveId === assignment.id) {
         if(assignment.state==="paid" && orderRouteId===assignment.id && driverMark && driverPosition()) driverMark.setLatLng(driverPosition());
+        updateDeliveryAttention();
+        paintDispatchOrders();
         return;
       }
       var payload = assignment.payload;
@@ -4686,10 +4836,14 @@
         if (!keepSelection || orderRouteId===job.id) drawAcceptedRoute(job);
       }
       dispatchView=key;
+      updateDeliveryAttention();
+      paintDispatchOrders();
       return;
     }
     if (dispatchView && offerActiveId) closeOffer(offerActiveId);
     dispatchView="";
+    updateDeliveryAttention();
+    paintDispatchOrders();
     var pickup=(data.checkout || []).find(row=>row.state==="pickup");
     if (pickup && pickup.id !== dispatchPickup) {
       dispatchPickup=pickup.id;
@@ -4732,7 +4886,8 @@
     button.setAttribute("aria-label",button.title);
   }
   function orderGuidance(message) {
-    $("sn-order-status").textContent=message;
+    var status=$("sn-order-status");
+    if (status.textContent!==message) status.textContent=message;
     $("sn-order-guidance").hidden=!message;
   }
   function waitingGuidance() {
@@ -4906,16 +5061,22 @@
   }
 
   var inboxBusy=false, displayedNotice="", privateNotices=null, noticeAccount="";
-  function paintNoticePin(mark) {
-    var el=mark.getElement(), key=mark.options.notificationKey;
+  function paintPinCount(mark,count,urgent) {
+    var el=mark.getElement();
     if(!el) return;
-    var count=noticeAccount===checkoutAccount()? privateNotices?.counts?.[key] || 0 : 0;
-    if (trackingAccount===checkoutAccount()) count+=trackedOrders.filter(order=>activeDelivery(order) && order.vendor.id===key).length;
+    el.classList.toggle("pin-urgent",urgent);
     var badge=el.querySelector(".notice-count");
     if(!count){badge?.remove();return;}
     if(!badge){badge=document.createElement("span");badge.className="notice-count";el.append(badge);}
     badge.textContent=count;
     badge.setAttribute("aria-label",count+" pending notifications");
+  }
+  function paintNoticePin(mark) {
+    var account=checkoutAccount(), key=mark.options.notificationKey;
+    var count=noticeAccount===account ? Number(privateNotices?.counts?.[key]) || 0 : 0;
+    if (trackingAccount===account) count+=trackedOrders.filter(order=>activeDelivery(order) && order.vendor.id===key && !order.picked_up_at).length;
+    var urgent=deliveryAttention.some(item=>item.vendor.id===key && item.phase!=="deliver");
+    paintPinCount(mark,count,urgent);
   }
   function pendingMarkup(actor) {
     if(noticeAccount!==checkoutAccount() || privateNotices?.vendor!==profileId(actor)) return "";
@@ -4939,7 +5100,7 @@
       notices.messages.forEach(m=>{notices.counts[m.sender]=(notices.counts[m.sender]||0)+1;});
       privateNotices=notices;
       noticeAccount=account;
-      shopMarks.concat(actorMarks).forEach(paintNoticePin);
+      shopMarks.concat(actorMarks,[...orderStatusMarks.values()]).forEach(paintNoticePin);
       if(!document.activeElement?.closest("form")) paintDrawerContent();
       var signature=account+":"+result.items.concat(notices.messages).map(row=>row.id).join(",");
       if(!vendorId && (quiet || signature===displayedNotice || !(result.items.length+notices.messages.length) ||
@@ -5032,8 +5193,7 @@
     if (avcGet() < due) {
       openSheet("TOP UP AV€",
         '<p class="note">Need ' + due + " AV€ for the selected deliveries. You have " + Math.round(avcGet()) + " AV€.</p>" +
-        '<input id="sn-add-eur" inputmode="decimal" placeholder="Euro to top up" value="20" />' +
-        '<button type="button" class="sheet-go primary" data-act="topup" data-rail="paypal">PAYPAL</button>' +
+        paypalTopUpMarkup(10) +
         '<button type="button" class="sheet-go" data-act="topup" data-rail="stripe">STRIPE</button>' +
         '<button type="button" class="sheet-go" data-act="topup" data-rail="revolut">REVOLUT</button>');
       return;
@@ -5171,8 +5331,7 @@
     if (avcGet() < due) {
       openSheet("TOP UP AV€",
         '<p class="note">Delivery and 3% fee ' + due + " AV€ due upfront. You have " + Math.round(avcGet()) + " AV€.</p>" +
-        '<input id="sn-add-eur" inputmode="decimal" placeholder="Euro to top up" value="20" />' +
-        '<button type="button" class="sheet-go primary" data-act="topup" data-rail="paypal">PAYPAL</button>' +
+        paypalTopUpMarkup(10) +
         '<button type="button" class="sheet-go" data-act="topup" data-rail="stripe">STRIPE</button>' +
         '<button type="button" class="sheet-go" data-act="topup" data-rail="revolut">REVOLUT</button>');
       return;
@@ -5785,24 +5944,6 @@
       supportBtn ? supportBtn.getBoundingClientRect().bottom : 0);
     document.body.classList.toggle("drawer-covers-map-controls", H - lift < upperControls + 56);
     layoutQuickSliders();
-    var desk = $("sn-support-sheet");
-    var sup = $("sn-support");
-    if (desk && desk.classList.contains("on")) {
-      var dw = Math.min(360, W - 16);
-      var dx = Math.max(pad, Math.round((W - dw) / 2));
-      var dy = Math.max(pad + 64, Math.round(H * 0.18));
-      if (sup) {
-        var br = sup.getBoundingClientRect();
-        if (br && br.width) {
-          dx = Math.min(W - dw - pad, Math.max(pad, br.right - dw));
-          dy = Math.min(H - 120, Math.max(pad + 48, br.bottom + 8));
-        }
-      }
-      desk.style.left = dx + "px";
-      desk.style.top = dy + "px";
-      desk.style.right = "auto";
-      desk.style.bottom = "auto";
-    }
     var skyBtn = $("sn-sky-btn");
     if (skyBtn) {
       var bw = Math.max(48, skyBtn.offsetWidth || 48);
@@ -6266,7 +6407,6 @@
     var power=$("sn-power");
     if (power.__sn) return;
     power.__sn=true;
-    $("sn-guidance-close").onclick=()=>orderGuidance("");
     paintPower();
     power.onclick=function() {
       var on=!offersArmed();
@@ -6978,24 +7118,24 @@
     bindPower();
     var money = $("sn-money");
     if (money && !money.__sn) {
-      money.__sn = true; money.hidden = false;
-      money.addEventListener("click", function (e) {
-        e.preventDefault(); e.stopPropagation();
-        if (!signed()) {
-          openSheet("AV€", '<p class="note">Your coins after LOGIN. Pool is owner only.</p><button type="button" class="sheet-go primary" data-act="needlogin">LOGIN</button>');
-          return;
-        }
-        var html = '<p class="note">' + avcGet().toLocaleString("en-GB") +
-          ' AV€ in wallet</p>';
-        if (ownerMail()) html += '<p class="note">Pool ' + Math.round(poolGet()).toLocaleString("en-GB") + " AV€ · owner only.</p>";
-        html += '<input id="sn-add-eur" inputmode="decimal" placeholder="Euro to top up → AV€" />' +
-          '<button type="button" class="sheet-go primary" data-act="topup" data-rail="paypal">TOP UP · PAYPAL</button>' +
-          '<button type="button" class="sheet-go" data-act="topup" data-rail="stripe">TOP UP · STRIPE</button>' +
-          '<button type="button" class="sheet-go" data-act="topup" data-rail="revolut">TOP UP · REVOLUT</button>' +
-          '<button type="button" class="sheet-go" data-act="withdraw">WITHDRAW</button>';
-        openSheet("AV€", html);
-        testCheckoutRequest().then(paintTestCredit);
+      money.__sn=true;
+      money.addEventListener("click",function(event){
+        event.preventDefault();
+        event.stopPropagation();
+        if (!checkoutAccount()) {window.SNAuth?.open();return;}
+        var cents=walletValue(checkoutAccount());
+        var html='<p id="sn-wallet-readout" role="status">'+
+          (cents===null?"Checking wallet balance…":escHtml(walletMoney(cents))+" AV€ in wallet")+'</p>' +
+          '<p class="wallet-promotion">Get 30% extra AV€ with every PayPal top-up</p>' +
+          paypalTopUpMarkup(10);
+        if (ownerMail()) html+='<p class="note">Pool '+Math.round(poolGet()).toLocaleString("en-GB")+' AV€ · owner only.</p>';
+        html+='<div class="wallet-other-options"><button type="button" class="sheet-go" data-act="topup" data-rail="stripe">Stripe</button>' +
+          '<button type="button" class="sheet-go" data-act="topup" data-rail="revolut">Revolut</button>' +
+          '<button type="button" class="sheet-go" data-act="withdraw">Withdraw</button></div>';
+        openSheet("Wallet",html);
+        refreshWalletBalance();
       });
+      document.addEventListener("input",event=>{if(event.target.id==="sn-add-eur")paintTopUpEstimate();});
     }
     paintMoney();
     var plus = $("plus"), file = $("sn-file");
@@ -7110,10 +7250,10 @@
         var nearbyShop = nearbyScanResults.find(shop=>String(shop.id)===id);
         if (nearbyShop) openVendor(nearbyShop);
       }
-      if (["dispatch-pickup","dispatch-complete","dispatch-collect","dispatch-retry_delivery"].includes(act)) {
+      if (["dispatch-pickup","dispatch-complete","dispatch-collect","dispatch-ready","dispatch-retry_delivery"].includes(act)) {
         t.disabled=true;
         submitDeliveryTransition(act.slice("dispatch-".length),{id:id}).then(function(result){
-          if (!result.ok) {t.disabled=false;say(result.error || "Please retry.");return;}
+          if (!result.ok) {t.disabled=false;orderGuidance("Could not update the order. Check its status and retry.");return;}
           if(act==="dispatch-pickup") {dismissDrawerPlacement();say("Pickup order confirmed.");}
           displayDispatch(result);
         });
@@ -7488,8 +7628,7 @@
       if (act === "pay-avc") payCartAvc();
       if (act === "topup") {
         var eurEl = $("sn-add-eur");
-        var n = Number(String(eurEl && eurEl.value || "20").replace(",", ".").trim());
-        topUp(t.getAttribute("data-rail") || "paypal", n);
+        topUp(t.getAttribute("data-rail") || "paypal",eurEl?.value,t);
       }
       if (act === "peer-video") {
         var vid = findActor(id) || peerThread || vendor;
@@ -7777,7 +7916,11 @@
 
     function paintCallPanel() {
       var controls = callPanel.querySelector(".map-call-actions");
+      var wasHidden=callPanel.hidden;
       callPanel.hidden = !call && !incoming.length;
+      if (wasHidden && !callPanel.hidden && !pickingDestination && !drawerPointPicker) {
+        setDrawerHeight(Math.max(drawerH,Math.round(innerHeight/3)));
+      }
       if (call) {
         controls.innerHTML = button("End call", "call-end");
         var video = callPanel.querySelector("video");
@@ -8347,6 +8490,9 @@
   }
   function bindInstall() {
     $("sn-install-entry").hidden=runningInstalled();
+    if (!$("sn-install-entry").hidden && drawerH===collapsedDrawerH()) {
+      setDrawerHeight(120);
+    }
     setInterval(checkAutomaticUpdate,60000);
     window.addEventListener("focus",checkAutomaticUpdate);
     navigator.serviceWorker?.addEventListener("message",event=>{
@@ -8548,6 +8694,8 @@
     pullTxnsRemote();
     paintMoney();
     setInterval(paintMoney, 4000);
+    setInterval(refreshWalletBalance,20000);
+    refreshWalletBalance();
     paintViewBtn();
     if (signed()) testCheckoutRequest();
     bindSky();
@@ -8556,7 +8704,7 @@
     if (navigator.serviceWorker) {
       try { navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(function () {}); } catch (e) {}
     }
-    window.__SN_4485 = true;
+    window.__SN_4486 = true;
     window.SN = {
       talk: talk, say: say, cam: cam,
       getMap: function () { return map; },
@@ -8580,6 +8728,8 @@
       goCityFromGlobe: goCityFromGlobe, startTransaction: startTransaction, openPeerMessage: openPeerMessage
     };
     window.addEventListener("spacenet:signed-in", function () {
+      paintMoney();
+      refreshWalletBalance();
       paintPower();
       refreshFleetMap(true);
       nextDispatchPoll=0;
@@ -8594,13 +8744,17 @@
       pullTxnsRemote();
       flushTransactions();
     });
-    setInterval(function(){vendorInbox();},15000);
+    setInterval(function(){vendorInbox(undefined,true);},15000);
     window.addEventListener("online",function(){
       flushTransactions();dispatchRecoveryAt=0;transitionRecoveryAt=0;vendorOrderRetry=0;nextDispatchPoll=0;refreshDispatch();finishPayPalReturn();
     });
     window.addEventListener("pagehide",saveCheckoutDraft);
     document.addEventListener("input",event=>{if (event.target.id==="sn-order-comment") saveCheckoutDraft();});
     window.addEventListener("spacenet:signed-out", function () {
+      walletReadAccount="";
+      walletReadCents=null;
+      walletReadVersion++;
+      paintMoney();
       workspace.signOut();
       clearFleetMap();
       fleetPinAccount="";
@@ -8618,6 +8772,7 @@
       restoredOrderAccount="";
       paintPower();
       trackedOrders=[];trackingAccount="";dispatchMessage="";dispatchConnectionFailed=false;dispatchView="";
+      deliveryAttention=[];paintDeliveryAttention();orderGuidance("");
       if (pendingOffer?.shared || offerActiveId) closeOffer(offerActiveId);
       orderGuidance("");paintDispatchOrders();
       privateNotices=null;noticeAccount="";displayedNotice="";if($("notification-list")) dismissDrawerPlacement();
