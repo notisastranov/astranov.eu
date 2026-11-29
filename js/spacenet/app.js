@@ -1,5 +1,5 @@
 /*
- * SpaceNet 4486
+ * SpaceNet 4487
  *
  * Astranov Script is the project's name for this stack:
  * - JavaScript for the SpaceNet browser app and Node.js API handlers.
@@ -11,7 +11,7 @@
  */
 (function () {
   "use strict";
-  var VER = "4486";
+  var VER = "4487";
   var INTRO_MS = 13000;
   var LAND = [], BORDERS = [];
   function unpackLines(pack) {
@@ -559,8 +559,8 @@
     return targets;
   }
   function showRadarDetection(target) {
-    $("sn-radar").classList.toggle("locked", !!target);
-    $("sn-radar-status").textContent = target ? "Radar detected " + target.label : "";
+    $("sn-radar").classList.toggle("locked", !!target && !radarExpanded && !cityOn);
+    $("sn-radar-status").textContent = target && !radarExpanded && !cityOn ? "Radar detected " + target.label : "";
   }
   function stepGlobeRadar(now) {
     var radar = globeRadar;
@@ -1769,7 +1769,12 @@
         resetMapDrawer();
         setDrawerHeight(collapsedDrawerH());
       });
-      map.on("moveend", function () { if (cityOn) {discoverNearby(map.getCenter());refreshFleetMap();} });
+      map.on("moveend", function () {
+        if (!cityOn) return;
+        discoverNearby(map.getCenter());
+        paintCityRadar();
+        refreshFleetMap();
+      });
       map.on("zoomend", function () {
         if (cityOn && !fittingRoute && map.getZoom() <= map.getMinZoom()) closeCity();
       });
@@ -1893,7 +1898,7 @@
     }
     closeResourceMonitor();
     if ($("sn-support-sheet").classList.contains("on")) setSupport(false);
-    if (radarExpanded) toggleRadar();
+    if (radarExpanded) closeRadar();
     drawerProfile = null;
     drawerAI = false;
     drawerHome = false;
@@ -3526,10 +3531,8 @@
     if (!map || typeof L === "undefined") return;
     var topEl = visRect($("top"));
     var drawer = visRect($("drawer"));
-    var radar = visRect($("sn-radar"));
     var top = 56, bot = 80, side = 20;
     if (topEl) top = Math.max(top, Math.round(topEl.bottom + 10));
-    if (radar) top = Math.max(top, Math.round(radar.bottom + 8));
     if (drawer) bot = Math.max(bot, Math.round(window.innerHeight - drawer.top + 12));
     else bot = Math.max(bot, Math.round(drawerH || 70) + 16);
     if (top + bot >= window.innerHeight - 24) return;
@@ -5900,15 +5903,9 @@
   function layoutChrome() {
     var W = window.innerWidth, H = window.innerHeight, pad = 10;
     /* Push chrome apart: measure blockers, never stack. */
-    var me = $("sn-me"), gps = $("gps");
+    var gps = $("gps");
     var lift = Math.max(70, Number(String(getComputedStyle(document.documentElement).getPropertyValue("--drawer-h")).replace("px", "")) || drawerH || 70);
     document.documentElement.style.setProperty("--drawer-h", lift + "px");
-    if (me) {
-      me.style.setProperty("left", "var(--safe-l)", "important");
-      me.style.setProperty("right", "auto", "important");
-      me.style.setProperty("top", "auto", "important");
-      me.style.setProperty("bottom", "calc(var(--safe-b) + var(--drawer-h) + var(--gap, 8px))", "important");
-    }
     if (gps) {
       gps.style.setProperty("right", "var(--safe-r)", "important");
       gps.style.setProperty("left", "auto", "important");
@@ -5969,7 +5966,7 @@
   var drawerH = collapsedDrawerH();
   var drawerDrag = null;
   var cancelDrawerCoast;
-  var cityRadarLayers = [];
+  var cityRadarRange = null, cityRadarCenter = null;
   function maxDrawerH() { return Math.max(collapsedDrawerH(), window.innerHeight - 64); }
   function setDrawerHeight(h, dragging) {
     var d = $("drawer");
@@ -5985,6 +5982,7 @@
     d.classList.toggle("open", open);
     $("handle").setAttribute("aria-expanded", String(open));
     $("handle").setAttribute("aria-label", open ? "Collapse sheet" : "Expand sheet");
+    $("sn-radar").setAttribute("aria-expanded",String(open && radarExpanded));
     layoutChrome();
     if (dragging) return;
     if (map && typeof map.invalidateSize === "function") {
@@ -6478,16 +6476,15 @@
       if (coastFrame) cancelAnimationFrame(coastFrame);
       coastFrame = 0;
     };
-    function moveBy(dy, inSheet) {
-      var scroll = $("sn-sheet").classList.contains("on") ? $("sn-sheet") : sheet;
-      var before = scroll.scrollTop, height = drawerH;
-      if (inSheet && dy < 0 && drawerH === maxDrawerH()) {
+    function moveBy(dy, scroll) {
+      var before = scroll?.scrollTop || 0, height = drawerH;
+      if (scroll && dy < 0 && drawerH === maxDrawerH()) {
         scroll.scrollTop += dy;
         dy -= scroll.scrollTop - before;
       }
       if (Math.abs(dy) >= 1) setDrawerHeight(drawerH + dy, true);
-      if (inSheet && dy > 0) scroll.scrollTop += Math.max(0, dy - (drawerH - height));
-      return { moved: drawerH !== height || scroll.scrollTop !== before, resized: drawerH !== height };
+      if (scroll && dy > 0) scroll.scrollTop += Math.max(0, dy - (drawerH - height));
+      return { moved: drawerH !== height || (scroll?.scrollTop || 0) !== before, resized: drawerH !== height };
     }
     var mouseDrag=null, suppressClick=false;
     d.addEventListener("pointerdown",function(e){
@@ -6515,7 +6512,7 @@
       function frame(now) {
         var dt = Math.min(32, now - last);
         last = now;
-        var movement = moveBy(velocity * dt, state.inSheet);
+        var movement = moveBy(velocity * dt, state.scroll);
         state.resized = state.resized || movement.resized;
         velocity *= Math.exp(-dt / 165);
         if (movement.moved && Math.abs(velocity) >= .075) coastFrame = requestAnimationFrame(frame);
@@ -6532,7 +6529,7 @@
       var p = e.touches[0];
       touch = {
         x: p.clientX, y: p.clientY, lastY: p.clientY, lastTime: performance.now(),
-        inSheet: sheet.contains(e.target) || $("sn-sheet").contains(e.target), moved: false, resized: false, velocity: 0
+        scroll: e.target.closest("#sheet,#sn-sheet,#drawer-tools"), moved: false, resized: false, velocity: 0
       };
     }, { passive: true,capture:true });
     d.addEventListener("touchmove", function (e) {
@@ -6553,7 +6550,7 @@
       touch.lastY = p.clientY;
       touch.lastTime = now;
       var fastRetract = dy < 0 && touch.velocity < -.65;
-      var movement = moveBy(dy, touch.inSheet && !fastRetract);
+      var movement = moveBy(dy, fastRetract ? null : touch.scroll);
       touch.resized = touch.resized || movement.resized;
     }, { passive: false,capture:true });
     function finishTouch(e) {
@@ -6999,100 +6996,172 @@
       }
     });
   }
-  var radarAnchor, radarExpanded=false, radarHeading=null, radarRows=[];
-  function radarOrigin() { return here || (cityOn && map ? map.getCenter() : view && globeHit(view.cx,view.cy,cam)); }
+  var radarExpanded=false, radarHeading=null, radarRange=.8, radarTeam="all";
+  var radarWatch=null, radarSession=0, radarPosition=null, radarLocating=false;
+  var radarTeams={all:["native","partner","guest"],native:["native"],red:["partner","guest"],partner:["partner"],guest:["guest"],off:[]};
+  var fleetTeamLabels={native:"SpaceNet driver",partner:"Partner driver",guest:"Guest driver",client:"Customer"};
+  try {
+    var radarSettings=JSON.parse(localStorage.getItem("sn:radar")) || {};
+    if (Object.hasOwn(radarTeams,radarSettings.team)) radarTeam=radarSettings.team;
+    if ([.8,2,5].includes(radarSettings.range)) radarRange=radarSettings.range;
+  } catch {}
+  function radarOrigin() { return radarPosition || here || (cityOn && map ? map.getCenter() : null); }
+  function radarTeamVisible(team) { return team==="client" || radarTeams[radarTeam].includes(team); }
   function radarBearing(a,b) {
     var rad=Math.PI/180, delta=(b.lng-a.lng)*rad;
     return (360+Math.atan2(Math.sin(delta)*Math.cos(b.lat*rad),
       Math.cos(a.lat*rad)*Math.sin(b.lat*rad)-Math.sin(a.lat*rad)*Math.cos(b.lat*rad)*Math.cos(delta))/rad)%360;
   }
   function syncRadarHud() {
-    var origin=radarOrigin(), blips=$("sn-radar-blips");
-    if (!blips || !origin || !newsItems) return;
-    var pts=newsItems.filter(clip=>clip.box).map(clip=>({...clip.location,name:clip.title}));
-    if(cityOn && map) {
-      shopMarks.concat(actorMarks).forEach(mark=>{
-        var pt=mark.getLatLng();
-        if(map.getBounds().contains(pt)) pts.push({lat:pt.lat,lng:pt.lng,name:mark.options.title || "Map pin"});
-      });
-    } else if(view) {
-      radarTargets().filter(p=>!p.clip && project(p.lat,p.lng,cam)).forEach(p=>pts.push({...p,name:p.label}));
+    var origin=radarOrigin(), account=checkoutAccount(), rows=[];
+    if (cityOn && origin && account && account===fleetPinAccount) {
+      for (var [key,entry] of fleetMapMarkers) {
+        var row=entry.row, team=row.team;
+        if (team==="client" || row.account===account || !radarTeamVisible(team)) continue;
+        var km=haversineKm(origin,row);
+        if (km<=radarRange) rows.push({key,row,km,angle:radarBearing(origin,row),dot:team==="native"?"radar-dot":"radar-dot red"});
+      }
+      rows.sort((a,b)=>a.km-b.km);
     }
-    radarRows=pts.map(p=>({...p,km:haversineKm(origin,p),angle:radarBearing(origin,p)-(radarHeading || 0)})).sort((a,b)=>a.km-b.km);
-    var range=Math.max(0.1,...radarRows.map(p=>p.km));
-    blips.innerHTML=radarRows.map(p=>{
-      var r=44*Math.sqrt(p.km/range), angle=p.angle*Math.PI/180;
-      return '<i title="'+escHtml(p.name)+'" style="left:'+(50+r*Math.sin(angle))+'%;top:'+(50-r*Math.cos(angle))+'%"></i>';
+    var blips=rows.map(p=>{
+      var r=43*p.km/radarRange, angle=(p.angle-(radarHeading || 0))*Math.PI/180;
+      return '<i class="'+p.dot+'" title="'+escHtml(p.row.name)+'" style="left:'+(50+r*Math.sin(angle))+'%;top:'+(50-r*Math.cos(angle))+'%"></i>';
     }).join("");
-    var options=$("radar-targets");
-    if(options) options.innerHTML=radarRows.map(p=>'<button class="sheet-go" data-act="radar-route" data-lat="'+p.lat+'" data-lng="'+p.lng+'">'+escHtml(p.name)+' · '+p.km.toFixed(1)+' km · '+Math.round((p.angle+360)%360)+'°</button>').join(" ") || "No map results here.";
-    if($("radar-heading")) $("radar-heading").textContent=radarHeading===null?"North up":"Facing "+Math.round(radarHeading)+"° · forward up";
+    paintRadarMarkup($("sn-radar-blips"),blips);
+    if (!radarExpanded) return;
+    paintRadarMarkup($("radar-drawer-blips"),blips);
+    paintRadarMarkup($("radar-targets"),rows.map(p=>'<button type="button" class="sheet-go" data-act="radar-driver" data-id="'+escHtml(p.key)+'">'+
+      '<span class="'+p.dot+'" aria-hidden="true"></span><span>'+escHtml(p.row.name)+' <small>'+fleetTeamLabels[p.row.team]+' · '+
+      (p.km<1 ? Math.round(p.km*1000)+" m" : p.km.toFixed(1)+" km")+'</small></span></button>').join(""));
+    var heading=(radarPosition || here ? "Your location" : origin ? "Map center" : "Waiting for location")+
+      (radarHeading===null ? " · North up" : " · Facing "+Math.round(radarHeading)+"°");
+    if ($("radar-heading").textContent!==heading) $("radar-heading").textContent=heading;
+    var status = radarTeam==="off" ? "Driver pins are hidden." :
+      !account ? "Sign in to see nearby drivers." :
+      fleetAvailability==="restricted" ? "Driver locations are available to approved drivers, ambassadors, and the owner." :
+      !origin ? radarLocating ? "Finding your location…" : "Allow location access or open a city map to scan nearby." :
+      fleetAvailability==="offline" ? "Driver feed temporarily unavailable. Retrying…" :
+      fleetAvailability==="loading" ? "Scanning for nearby drivers…" :
+      rows.length ? rows.length+(rows.length===1 ? " driver nearby" : " drivers nearby") : "No matching drivers within this radius.";
+    if ($("radar-scan-status").textContent!==status) $("radar-scan-status").textContent=status;
+  }
+  function paintRadarMarkup(el,html) {
+    if (el.__snHTML===html) return;
+    var focused=el.contains(document.activeElement) && document.activeElement.dataset.id;
+    el.__snHTML=html;
+    el.innerHTML=html;
+    if (focused) Array.from(el.children).find(node=>node.dataset.id===focused)?.focus({preventScroll:true});
   }
   function compassReading(e) {
     var value=Number.isFinite(e.webkitCompassHeading)?e.webkitCompassHeading:
       (e.absolute && Number.isFinite(e.alpha)?360-e.alpha:null);
     if(value!==null) radarHeading=(value+(screen.orientation?.angle || 0)+360)%360;
   }
+  function closeRadar() {
+    radarExpanded=false;
+    radarSession++;
+    if (radarWatch!==null) navigator.geolocation?.clearWatch(radarWatch);
+    radarWatch=null;
+    radarPosition=null;
+    radarLocating=false;
+    window.removeEventListener("deviceorientationabsolute",compassReading);
+    window.removeEventListener("deviceorientation",compassReading);
+    radarHeading=null;
+    $("radar-section").hidden=true;
+    $("sn-radar").setAttribute("aria-expanded","false");
+    clearCityRadar();
+    paintFleetVisibility();
+    refreshFleetMap();
+    syncRadarHud();
+  }
+  function centerRadar() {
+    var point=radarPosition || here;
+    if (!point) return;
+    if (!cityOn) openCity(point);
+    if (!map) return;
+    var zoom=radarRange===.8 ? 16 : radarRange===2 ? 15 : 14;
+    var top=$("top").getBoundingClientRect().bottom, bottom=$("drawer").getBoundingClientRect().top;
+    var visibleCenter=(top+bottom)/2;
+    var offset=bottom>top+48 ? Math.max(0,map.getSize().y/2-visibleCenter) : 0;
+    var target=map.project([point.lat,point.lng],zoom).add([0,offset]);
+    map.setView(map.unproject(target,zoom),zoom);
+  }
+  function watchRadarLocation() {
+    if (!navigator.geolocation || radarWatch!==null) return;
+    var session=radarSession;
+    radarLocating=true;
+    radarWatch=navigator.geolocation.watchPosition(function (fix) {
+      if (session!==radarSession) return;
+      var first=!radarPosition;
+      var point={lat:fix.coords.latitude,lng:fix.coords.longitude};
+      var update=first || haversineKm(radarPosition,point)>.04;
+      radarLocating=false;
+      radarPosition=point;
+      if (first) centerRadar();
+      paintCityRadar();
+      paintFleetVisibility();
+      syncRadarHud();
+      if (update) refreshFleetMap();
+    },function (error) {
+      if (session!==radarSession) return;
+      if (error.code===1 && radarWatch!==null) {
+        navigator.geolocation.clearWatch(radarWatch);
+        radarWatch=null;
+      }
+      radarLocating=false;
+      syncRadarHud();
+    },{enableHighAccuracy:true,timeout:10000,maximumAge:10000});
+    syncRadarHud();
+  }
   async function toggleRadar() {
-    if (!radarExpanded) resetMapDrawer();
-    radarExpanded=!radarExpanded;
-    $("sn-radar").setAttribute("aria-expanded",String(radarExpanded));
-    if(!radarExpanded) {
-      window.removeEventListener("deviceorientationabsolute",compassReading);
-      window.removeEventListener("deviceorientation",compassReading);
-      radarHeading=null;
-      $("radar-section").hidden=true;
-      radarAnchor.after($("sn-radar"));
+    if (radarExpanded) {
+      if (drawerH<=collapsedDrawerH()+8) setDrawerHeight(offerDrawerH());
+      else { closeRadar();setDrawerHeight(collapsedDrawerH()); }
       return;
     }
-    var radar=$("sn-radar");
-    if(!radarAnchor){radarAnchor=document.createComment("radar position");radar.before(radarAnchor);}
+    resetMapDrawer();
+    radarExpanded=true;
+    var session=++radarSession;
+    showRadarDetection(null);
     $("radar-section").hidden=false;
-    $("radar-display").append(radar);
-    $("radar-close").onclick=toggleRadar;
     setDrawerHeight(offerDrawerH());
-    $("radar-section").scrollIntoView({block:"nearest"});
+    $("drawer-tools").scrollTop=0;
+    $("radar-close").focus({preventScroll:true});
+    if (!cityOn && here) centerRadar();
+    paintPublicOffers();
+    paintCityRadar();
+    paintFleetVisibility();
+    watchRadarLocation();
     syncRadarHud();
+    refreshFleetMap();
     try {
       if(window.DeviceOrientationEvent?.requestPermission && await DeviceOrientationEvent.requestPermission()!=="granted") return;
-      if(radarExpanded) {
+      if(session===radarSession) {
         window.addEventListener("deviceorientationabsolute",compassReading);
         window.addEventListener("deviceorientation",compassReading);
       }
     } catch {}
   }
   function clearCityRadar() {
-    if (!map) { cityRadarLayers = []; return; }
-    cityRadarLayers.forEach(function (l) { try { map.removeLayer(l); } catch (e) {} });
-    cityRadarLayers = [];
+    cityRadarRange?.remove();
+    cityRadarCenter?.remove();
+    cityRadarRange=null;
+    cityRadarCenter=null;
   }
   function paintCityRadar() {
-    var el = $("city");
-    if (!el || !el.classList.contains("on") || !map || typeof L === "undefined" || !here) {
-      clearCityRadar();
-      return;
+    var origin=radarExpanded && cityOn && radarTeam!=="off" && radarOrigin();
+    if (!origin) {clearCityRadar();return;}
+    var point=[origin.lat,origin.lng], radius=radarRange*1000;
+    if (!cityRadarRange) {
+      cityRadarRange=L.circle(point,{radius,color:"#6ddfff",weight:1.5,fillOpacity:.05,opacity:.75,dashArray:"5 5",interactive:false}).addTo(map);
+      cityRadarCenter=L.circleMarker(point,{radius:4,color:"#cff7ff",fillColor:"#4dbaff",fillOpacity:1,weight:1,interactive:false}).addTo(map);
+    } else {
+      if (!cityRadarRange.getLatLng().equals(point)) {
+        cityRadarRange.setLatLng(point);
+        cityRadarCenter.setLatLng(point);
+      }
+      if (cityRadarRange.getRadius()!==radius) cityRadarRange.setRadius(radius);
     }
-    clearCityRadar();
-    var RADAR_M = 800;
-    var ring = L.circle([here.lat, here.lng], {
-      radius: RADAR_M, color: "#4df0ff", weight: 1, fillColor: "#4df0ff", fillOpacity: 0.08, opacity: 0.45, interactive: false
-    }).addTo(map);
-    cityRadarLayers.push(ring);
-    var px = 72;
-    try {
-      px = Math.max(64, Math.round(map.latLngToLayerPoint([here.lat, here.lng]).distanceTo(map.latLngToLayerPoint([here.lat + RADAR_M / 111320, here.lng])) * 2));
-    } catch (e) {}
-    var mark = L.marker([here.lat, here.lng], {
-      interactive: false, keyboard: false, zIndexOffset: -400,
-      icon: L.divIcon({
-        className: "sn-radar-wrap",
-        html: '<div class="sn-radar" style="width:' + px + "px;height:" + px + 'px"></div>',
-        iconSize: [px, px],
-        iconAnchor: [px / 2, px / 2]
-      })
-    }).addTo(map);
-    cityRadarLayers.push(mark);
-    syncRadarHud();
   }
 
   function bindChrome() {
@@ -7114,6 +7183,29 @@
     bindMonitor();
     bindSound();
     bindNews();
+    $("radar-team").value=radarTeam;
+    $("radar-range").value=String(radarRange);
+    $("radar-close").onclick=function () {
+      closeRadar();
+      setDrawerHeight(collapsedDrawerH());
+      $("sn-radar").focus({preventScroll:true});
+    };
+    $("radar-center").onclick=function () {
+      centerRadar();
+      watchRadarLocation();
+    };
+    $("radar-team").onchange=$("radar-range").onchange=function (event) {
+      radarTeam=$("radar-team").value;
+      radarRange=Number($("radar-range").value);
+      try {localStorage.setItem("sn:radar",JSON.stringify({team:radarTeam,range:radarRange}));} catch {}
+      if (event.target.id==="radar-range") {
+        centerRadar();
+        refreshFleetMap();
+      }
+      paintCityRadar();
+      paintFleetVisibility();
+      syncRadarHud();
+    };
     syncRadarHud();
     bindPower();
     var money = $("sn-money");
@@ -7205,10 +7297,12 @@
       if (!act) return;
       var id = t.getAttribute("data-id");
       var i = Number(t.getAttribute("data-i"));
-      if(act==="radar-route") {
-        var dest={lat:Number(t.dataset.lat),lng:Number(t.dataset.lng)};
-        if(!here) locate(pt=>{land(pt);drawRoute(pt,dest);});
-        else {if(!cityOn) openCity(here);drawRoute(here,dest);}
+      if(act==="radar-driver") {
+        var driver=fleetMapMarkers.get(id);
+        if (driver && driver.row.team!=="client" && radarTeamVisible(driver.row.team)) {
+          driver.map.panTo(driver.pin.getLatLng());
+          openFleetPin(driver);
+        }
       }
       if (act === "hide") { closeJobs(); setDrawerHeight(collapsedDrawerH()); paintDrawerContent(); }
       if (act === "open-architect") { openArchitectAt(listPt); }
@@ -7403,7 +7497,6 @@
         openNewsDesk("events");
         $("sheet").focus({preventScroll:true});
       }
-      if (act === "latest-offers") openPublicOffers();
       if (act === "open-public-offer") {
         var offer=publicOffers.find(row=>row.id===id);
         if (offer) visitWorkspaceVendor({id:offer.vendor_ref,name:offer.vendor_name,lat:offer.lat,lng:offer.lng});
@@ -8538,92 +8631,116 @@
   async function refreshPublicOffers() {
     var data=await fetchJson("/api/vendor-offers",{cache:"no-store",signal:AbortSignal.timeout(7000)});
     if (!Array.isArray(data?.offers)) return;
-    var last=publicOffers[0]?.id;
     publicOffers=data.offers;
     publicOfferLoaded=true;
-    var latest=$("sn-latest-offers");
-    latest.textContent=publicOffers.length ? "New · "+publicOffers[0].item.name : "Latest offers";
-    latest.title=publicOffers.length ? "Latest offers · "+publicOffers[0].item.name : "Latest offers";
-    if ($("sn-public-offer-list") && last!==publicOffers[0]?.id) paintPublicOffers();
+    if (radarExpanded) paintPublicOffers();
   }
   function paintPublicOffers() {
-    var root=$("sn-public-offer-list");
-    if (!root) return;
-    root.innerHTML=publicOffers.map(row=>{
+    $("radar-offer-count").textContent=publicOffers.length ? "· "+publicOffers.length : "";
+    paintRadarMarkup($("sn-public-offer-list"),publicOffers.map(row=>{
       var item=row.item, photo=profileImage(item.photo);
       var price=Number(item.price).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
       return '<button type="button" class="sheet-go sn-public-offer" data-act="open-public-offer" data-id="'+escHtml(row.id)+'">'+
         (photo?'<img src="'+escHtml(photo)+'" alt="" loading="lazy">':'<span aria-hidden="true">🛍</span>')+
         '<span><strong>'+escHtml(item.name)+' · '+escHtml(price)+' AV€</strong><small>'+escHtml(row.vendor_name)+'</small>'+
         (item.description?'<span>'+escHtml(item.description)+'</span>':'')+'</span></button>';
-    }).join("") || '<p class="note">'+(publicOfferLoaded?"No offers published yet.":"Loading the latest offers…")+'</p>';
-  }
-  function openPublicOffers() {
-    showDrawerPlacement("Latest offers",'<div id="sn-public-offer-list"></div>');
-    paintPublicOffers();
-    refreshPublicOffers();
+    }).join("") || '<p class="note">'+(publicOfferLoaded?"No offers published yet.":"Loading the latest offers…")+'</p>');
   }
 
   var fleetPinAccount="", fleetPinPreferences={}, fleetMapMarkers=new Map(), fleetFetchBusy=false;
+  var fleetRefreshQueued=0, fleetAvailability="loading";
   function clearFleetMap() {
     fleetMapMarkers.forEach(entry=>entry.pin.remove());
     fleetMapMarkers.clear();
   }
-  function fleetBounds(activeMap) {
-    var bounds=activeMap?.getBounds();
+  function fleetBounds(activeMap,scan) {
+    var bounds=scan ? L.latLng(scan.lat,scan.lng).toBounds(radarRange*2000) : activeMap?.getBounds();
     if (!bounds) return {south:-90,north:90,west:-180,east:180};
     var west=bounds.getWest(), east=bounds.getEast(), wrap=n=>((n+540)%360)-180;
     return {south:Math.max(-90,bounds.getSouth()),north:Math.min(90,bounds.getNorth()),
       west:east-west>=360?-180:wrap(west),east:east-west>=360?180:wrap(east)};
   }
+  function paintFleetVisibility() {
+    var origin=radarExpanded && cityOn ? radarOrigin() : null;
+    for (var {pin,map:activeMap,row} of fleetMapMarkers.values()) {
+      var localDriver=origin && row.team!=="client";
+      var visible=radarTeamVisible(row.team) && (!localDriver ||
+        (row.account!==fleetPinAccount && haversineKm(origin,row)<=radarRange));
+      if (visible && !activeMap.hasLayer(pin)) pin.addTo(activeMap);
+      else if (!visible && activeMap.hasLayer(pin)) pin.remove();
+    }
+  }
+  function openFleetPin(entry) {
+    var target=entry.row;
+    if (target.order_id && target.team==="client") {openTrackedOrder(target.order_id);return;}
+    openWorkspacePeer({peer:target.account},entry.title);
+  }
   async function refreshFleetMap(force) {
     var me=checkoutAccount(), activeMap=cityOn?map:regionLevel?regionMap:null;
     if (fleetPinAccount!==me || !activeMap) {
       clearFleetMap();
-      if (fleetPinAccount!==me) fleetPinPreferences={};
+      if (fleetPinAccount!==me) {
+        fleetPinPreferences={};
+        fleetAvailability="loading";
+      }
       fleetPinAccount=me;
     }
-    if (!me || fleetFetchBusy || (!activeMap && !force && !fleetPinPreferences.share_guest)) return;
+    if (!me || (!activeMap && !force && !fleetPinPreferences.share_guest)) return;
+    if (fleetFetchBusy) {fleetRefreshQueued=Math.max(fleetRefreshQueued,force?2:1);return;}
     fleetFetchBusy=true;
+    var scan=radarExpanded && cityOn ? radarOrigin() : null;
+    var session=radarSession, range=radarRange;
     try {
       var guest=fleetPinPreferences.share_guest && offersArmed() && !window.SNAuth?.activeRoles().driver;
       if (guest) ensureDriverGps();
       var position=guest ? driverPosition() : null;
-      var result=await listingAction({kind:"fleet-map",...fleetBounds(activeMap),position,include_self:true});
-      if (!result?.ok || me!==checkoutAccount()) return;
-      fleetPinPreferences=result.preferences || {};
-      if (!activeMap || activeMap!==(cityOn?map:regionLevel?regionMap:null)) return;
-      var points=(result.drivers || []).concat((result.customers || []).map(row=>({...row,team:"client"})));
+      var result=await listingAction({kind:"fleet-map",...fleetBounds(activeMap,scan),position,include_self:true});
+      if (me!==checkoutAccount()) return;
+      if (result?.ok) fleetPinPreferences=result.preferences || {};
+      if (activeMap!==(cityOn?map:regionLevel?regionMap:null) || session!==radarSession || range!==radarRange) return;
+      fleetAvailability=!result?.ok ? "offline" : result.visibility===false ? "restricted" : "ready";
+      if (!result?.ok) {clearFleetMap();syncRadarHud();return;}
+      if (!activeMap) return;
+      var drivers=result.visibility===false ? [] : result.drivers || [];
+      var points=drivers.concat((result.customers || []).map(row=>({...row,team:"client"})));
       var seen=new Set();
       points.forEach(row=>{
         if (!Number.isFinite(row.lat) || !Number.isFinite(row.lng)) return;
-        var team=["native","partner","guest","client"].includes(row.team)?row.team:"guest";
-        var key=team+":"+row.account, title={native:"SpaceNet driver",partner:"Partner driver",guest:"Guest driver",client:"Customer"}[team]+" · "+row.name;
+        var team=Object.hasOwn(fleetTeamLabels,row.team)?row.team:"guest";
+        row={...row,team};
+        var key=team+":"+row.account, title=fleetTeamLabels[team]+" · "+row.name;
         var photo=profileImage(row.photo);
         var markup=photo?'<img alt="" src="'+escHtml(photo)+'">':escHtml(row.emoji || (team==="client"?"👤":"🚴"));
         var entry=fleetMapMarkers.get(key);
-        var icon=L.divIcon({className:"fleet-map-pin fleet-"+team,html:markup,iconSize:[24,24],iconAnchor:[12,12]});
-        if (!entry || entry.map!==activeMap) {
+        if (!entry || entry.map!==activeMap || entry.title!==title) {
           entry?.pin.remove();
-          var pin=L.marker([row.lat,row.lng],{icon,title,alt:title,bubblingMouseEvents:false,zIndexOffset:team==="client"?290:300}).addTo(activeMap);
+          var pin=L.marker([row.lat,row.lng],{icon:iconForFleetPin(team,markup),title,alt:title,bubblingMouseEvents:false,zIndexOffset:team==="client"?290:300});
           entry={pin,map:activeMap,markup,row,title};
           pin.on("click",function(event){
-            if (chooseWorkspacePoint(event.latlng)) return;
-            var target=entry.row;
-            if (target.order_id && team==="client") {openTrackedOrder(target.order_id);return;}
-            openWorkspacePeer({peer:target.account},entry.title,
-              '<p class="note">'+escHtml({native:"SpaceNet delivery fleet",partner:"Partner delivery fleet",guest:"Guest delivery driver",client:"Customer location shared with the owner"}[team])+'</p>');
+            if (!chooseWorkspacePoint(event.latlng)) openFleetPin(entry);
           });
           fleetMapMarkers.set(key,entry);
         } else {
-          entry.pin.setLatLng([row.lat,row.lng]);
-          if (entry.markup!==markup) entry.pin.setIcon(icon);
-          Object.assign(entry,{row,markup,title});
+          if (!entry.pin.getLatLng().equals([row.lat,row.lng])) entry.pin.setLatLng([row.lat,row.lng]);
+          if (entry.markup!==markup) entry.pin.setIcon(iconForFleetPin(team,markup));
+          Object.assign(entry,{row,markup});
         }
         seen.add(key);
       });
       for (var [key,entry] of fleetMapMarkers) if (!seen.has(key)) {entry.pin.remove();fleetMapMarkers.delete(key);}
-    } finally {fleetFetchBusy=false;}
+      paintFleetVisibility();
+      syncRadarHud();
+    } finally {
+      fleetFetchBusy=false;
+      if (fleetRefreshQueued) {
+        var queuedForce=fleetRefreshQueued===2;
+        fleetRefreshQueued=0;
+        refreshFleetMap(queuedForce);
+      }
+    }
+  }
+  function iconForFleetPin(team,markup) {
+    return L.divIcon({className:"fleet-map-pin fleet-"+team,html:markup,iconSize:[24,24],iconAnchor:[12,12]});
   }
   async function openPinSettings() {
     var me=checkoutAccount();
@@ -8704,7 +8821,7 @@
     if (navigator.serviceWorker) {
       try { navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(function () {}); } catch (e) {}
     }
-    window.__SN_4486 = true;
+    window.__SN_4487 = true;
     window.SN = {
       talk: talk, say: say, cam: cam,
       getMap: function () { return map; },

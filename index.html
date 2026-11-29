@@ -4,13 +4,13 @@
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no"/>
 <title>Astranov SpaceNet</title>
-<meta name="astranov-build" content="4486"/>
+<meta name="astranov-build" content="4487"/>
 <meta name="theme-color" content="#02040a"/>
 <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate"/>
 <link rel="manifest" href="/manifest.webmanifest"/>
 <link rel="apple-touch-icon" href="/apple-touch-icon.png"/>
 <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png"/>
-<link rel="stylesheet" href="/js/vendor/leaflet.css?v=4486"/>
+<link rel="stylesheet" href="/js/vendor/leaflet.css?v=4487"/>
 <style>
 :root{
   --bg:#02040a; --fg:#e8fbff; --muted:#8ec8d8; --accent:#4df0ff;
@@ -24,8 +24,7 @@
   --search-h:34px;
   --ctrl:36px;
   --gap:8px;
-  --radar:52px;
-  --radar-gap:16px;
+  --profile-control-left:calc(var(--safe-l) + var(--ctrl) + var(--gap));
   --map-brightness:100%;
 }
 html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font-family:system-ui,sans-serif;overflow:hidden}
@@ -182,15 +181,24 @@ body.delivery-flash::after{content:"";position:fixed;inset:0;z-index:85;pointer-
 #sn-ai-live{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 .sn-ai-status{margin:0 0 8px;color:var(--muted);font-size:12px}
 
-/* Radar — under top row only; stays clear of money and drawer */
-#sn-radar{
-  position:relative;justify-self:center;
-  width:100%;height:var(--ctrl);min-width:0;padding:0;border-radius:999px;pointer-events:auto;overflow:hidden;
-  border:1px solid rgba(77,240,255,.4);
-  background:radial-gradient(circle,rgba(4,14,28,.78) 0 58%,transparent 59%);
-  box-shadow:inset 0 0 10px rgba(77,240,255,.14);
-}
-#radar-display #sn-radar{display:block;position:relative;inset:auto;transform:none;width:110px;height:110px;border-radius:50%;margin:auto}
+.radar-face{position:relative;overflow:hidden;border:1px solid #387382;border-radius:50%;background:#061626;box-shadow:inset 0 0 12px #4df0ff27}
+#sn-radar{position:fixed;z-index:52;left:var(--safe-l);bottom:calc(var(--safe-b) + var(--drawer-h) + var(--gap));width:var(--ctrl);height:var(--ctrl);padding:0}
+#sn-radar[aria-expanded="true"]{border-color:#88eeff;box-shadow:0 0 12px #4df0ff55}
+#radar-display{width:92px;height:92px}
+.radar-scan{display:grid;grid-template-columns:auto minmax(0,1fr);gap:12px;align-items:center}
+#radar-section{padding:8px 12px calc(14px + var(--safe-b));max-width:680px;margin:auto}
+#radar-section header{align-items:center;margin-bottom:8px}
+.radar-controls{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:end}
+.radar-controls label{display:grid;gap:2px;font-size:12px;color:#b4deee}
+.radar-controls select{max-width:100%;min-height:36px;padding:4px 6px;color:#e8fbff;background:#092338;border:1px solid #477283;border-radius:7px}
+#radar-center{margin:0;min-height:36px}
+.radar-targets{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:4px 8px;margin:8px 0}
+.radar-targets button{display:flex;gap:7px;align-items:center;justify-content:flex-start;text-align:left;margin:0;min-height:42px}
+.radar-targets button small{color:#a5cadd}
+.radar-dot{flex:none;width:7px;height:7px;border-radius:50%;background:#6bb8ff;box-shadow:0 0 7px #3c9eff}
+.radar-dot.red{background:#ff7b83;box-shadow:0 0 7px #ff5d68}
+.radar-offers{border-top:1px solid #315467;padding-top:8px}
+.radar-offers summary{padding:4px 0;cursor:pointer;color:#c7f5ff;font-weight:700}
 #active-offer-section{overflow:auto;max-height:65%;flex-shrink:0}#active-offer-section>.sheet-x{float:right}#drawer:not(.open) #active-offer-section{display:none}
 #drawer-tools{overflow:auto;flex:0 1 auto;max-height:60%;min-height:0}
 #drawer-tools:has(>section[hidden]+section[hidden]),#drawer:not(.open) #drawer-tools{display:none}
@@ -199,31 +207,24 @@ body.delivery-flash::after{content:"";position:fixed;inset:0;z-index:85;pointer-
 #drawer-tools #sn-resource-dialog{width:100%}
 #drawer:has(#sn-resource-dialog:not([hidden])) #sheet{display:none}
 #drawer:has(#sn-resource-dialog:not([hidden])) #drawer-tools{flex:1 1 auto;max-height:none}
-#sn-radar::after{content:"";position:absolute;top:50%;left:50%;width:5px;height:5px;border-radius:50%;background:white;transform:translate(-50%,-50%)}
+#drawer:has(#radar-section:not([hidden])) #drawer-tools{flex:1 1 auto;max-height:none}
+.radar-face::after{content:"";position:absolute;top:50%;left:50%;width:4px;height:4px;border-radius:50%;background:white;transform:translate(-50%,-50%)}
 #sn-money{grid-column:5}
-#sn-radar-sweep{
+.radar-sweep{
   position:absolute;inset:0;border-radius:50%;
   background:
     radial-gradient(circle,transparent 46%,rgba(77,240,255,.16) 47% 48%,transparent 49%),
     conic-gradient(from 0deg,transparent 0 72%,rgba(77,240,255,.55) 100%);
   animation:sn-sweep 2.8s linear infinite;
 }
-#sn-radar.hot{border-color:rgba(126,255,154,.55)}
-#sn-radar.hot #sn-radar-sweep{
-  background:
-    radial-gradient(circle,transparent 46%,rgba(126,255,154,.2) 47% 48%,transparent 49%),
-    conic-gradient(from 0deg,transparent 0 72%,rgba(126,255,154,.6) 100%);
-}
 #sn-radar.locked{border-color:#aaffc1;box-shadow:0 0 10px rgba(125,255,154,.72)}
-#sn-radar.locked #sn-radar-sweep{animation-play-state:paused}
+#sn-radar.locked .radar-sweep{animation-play-state:paused}
 #sn-radar-status{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden;white-space:nowrap}
-#sn-radar-blips{position:absolute;inset:0;border-radius:50%;overflow:hidden;z-index:1}
-#sn-radar-blips i{
-  position:absolute;width:4px;height:4px;margin:-2px;border-radius:50%;
-  background:#4df0ff;box-shadow:0 0 5px #4df0ff;opacity:.85;
-}
+.radar-blips{position:absolute;inset:0;border-radius:50%;overflow:hidden;z-index:1}
+.radar-blips i{position:absolute;width:4px;height:4px;margin:-2px;opacity:.9}
+#radar-display .radar-blips i{width:6px;height:6px;margin:-3px}
 @keyframes sn-sweep{to{transform:rotate(360deg)}}
-@media (prefers-reduced-motion:reduce){#sn-radar-sweep{animation:none}}
+@media (prefers-reduced-motion:reduce){.radar-sweep{animation:none}}
 
 #menu{
   position:fixed;z-index:55;left:var(--safe-l);
@@ -243,7 +244,7 @@ body.delivery-flash::after{content:"";position:fixed;inset:0;z-index:85;pointer-
 
 #sn-me{
   position:fixed!important;z-index:52!important;
-  left:var(--safe-l)!important;right:auto!important;top:auto!important;
+  left:var(--profile-control-left)!important;right:auto!important;top:auto!important;
   bottom:calc(var(--safe-b) + var(--drawer-h) + var(--gap))!important;
   width:var(--ctrl)!important;height:var(--ctrl)!important;padding:0!important;border-radius:999px!important;
   border:1px solid rgba(77,240,255,.7)!important;background:rgba(4,16,28,.94)!important;
@@ -260,7 +261,7 @@ body.delivery-flash::after{content:"";position:fixed;inset:0;z-index:85;pointer-
   box-shadow:0 0 6px rgba(77,240,255,.16);padding:0;
 }
 
-body.drawer-covers-map-controls #gps,body.drawer-covers-map-controls #sn-me{visibility:hidden}
+body.drawer-covers-map-controls :is(#gps,#sn-me,#sn-radar){visibility:hidden}
 
 /* Drawer: drag pill + search/mic header + scrollable sheet */
 #drawer{
@@ -388,18 +389,6 @@ textarea.field,#sn-support-matter{min-height:88px}
 .pin.drop{border-color:#7dff9a}
 .pin.drv{border-color:#ffb020}
 #sn-topchrome-drag,#cli-drag{height:10px;min-height:10px;max-height:10px;width:100%;font-size:0;line-height:0;color:transparent;overflow:hidden;pointer-events:none;background:transparent;border:0;padding:0;margin:0;user-select:none}
-.sn-radar-wrap{background:transparent!important;border:0!important;pointer-events:none!important}
-.sn-radar{
-  border-radius:999px;pointer-events:none;opacity:.55;
-  background:conic-gradient(from 0deg,transparent 0 68%,rgba(77,240,255,.42) 86%,transparent 100%);
-  animation:sn-radar-spin 4.2s linear infinite;box-shadow:inset 0 0 0 1px rgba(77,240,255,.35);
-}
-.sn-radar.hot{
-  background:conic-gradient(from 0deg,transparent 0 68%,rgba(232,197,107,.42) 86%,transparent 100%);
-  box-shadow:inset 0 0 0 1px rgba(232,197,107,.35);
-}
-@keyframes sn-radar-spin{to{transform:rotate(360deg)}}
-@media (prefers-reduced-motion:reduce){.sn-radar{animation:none}}
 .actor-pin{
   box-sizing:border-box;display:grid;place-items:center;font:20px/1 system-ui;
   background:#071c2b;border:1px solid #4df0ff;border-radius:50%;box-shadow:0 1px 6px #02040a;
@@ -485,9 +474,8 @@ textarea.field,#sn-support-matter{min-height:88px}
 .sn-rail output{font:750 10px system-ui}
 .sn-rail input{writing-mode:vertical-lr;direction:rtl;width:20px;flex:1;min-height:28px;accent-color:#58e7ff;touch-action:none}
 #sn-install-entry{flex:none;align-items:center;gap:5px;margin:0 10px;display:flex}
-#sn-install-entry[hidden],#drawer:not(.open) #sn-install-entry,#drawer:has(#sheet:not(:empty),#sn-sheet.on,#sn-support-sheet.on,#sn-map-call:not([hidden]),#sn-delivery-attention:not([hidden]),#sn-order-guidance:not([hidden]),#active-offer-section:not([hidden])) #sn-install-entry{display:none}
+#sn-install-entry[hidden],#drawer:not(.open) #sn-install-entry,#drawer:has(#sheet:not(:empty),#sn-sheet.on,#sn-support-sheet.on,#sn-map-call:not([hidden]),#sn-delivery-attention:not([hidden]),#sn-order-guidance:not([hidden]),#active-offer-section:not([hidden]),#radar-section:not([hidden])) #sn-install-entry{display:none}
 #sn-install-entry .home-update-button{width:auto;min-height:36px;white-space:nowrap;padding:5px 10px;font-size:12px}
-#sn-latest-offers{position:fixed;z-index:45;left:50%;transform:translateX(-50%);top:calc(var(--safe-t) + var(--top-row) + 9px);max-width:56vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .fleet-map-pin{box-sizing:border-box;width:24px;height:24px;border-radius:50%;display:grid!important;place-items:center;background:#081b2d;color:#fff;border:2px solid #51aaff;box-shadow:0 0 9px #388dff;font-size:13px;line-height:1;overflow:hidden}
 .fleet-map-pin.fleet-partner,.fleet-map-pin.fleet-guest{border-color:#ff5d68;box-shadow:0 0 8px #ff4d63}
 .fleet-map-pin.fleet-client{border-color:#72e7a7;box-shadow:0 0 7px #56ad86}
@@ -642,7 +630,6 @@ textarea.field,#sn-support-matter{min-height:88px}
   <button type="button" id="sn-burger" aria-label="Menu" aria-expanded="false" aria-controls="menu">☰</button>
   <button type="button" id="sn-resources" aria-label="Device resources" aria-description="Battery, RAM, CPU and network" aria-controls="sn-resource-dialog" aria-expanded="false"><span id="sn-resource-legend" aria-hidden="true"><span>BAT</span><span>RAM</span><span>CPU</span><span>NET</span></span><canvas id="sn-spark" width="100" height="42" aria-hidden="true"></canvas></button>
   <button type="button" id="logo" aria-label="Astranov.eu Home" aria-controls="sheet" aria-expanded="false">ASTRANOV.EU</button>
-  <button id="sn-radar" type="button" aria-label="Radar" aria-expanded="false" aria-controls="sheet"><span id="sn-radar-sweep"></span><span id="sn-radar-blips"></span></button>
   <span id="sn-radar-status" role="status"></span>
   <button type="button" id="sn-money" class="on" aria-label="Wallet"><span class="tgt">AV€</span></button>
 </header>
@@ -661,7 +648,6 @@ textarea.field,#sn-support-matter{min-height:88px}
 <section class="sn-rail" id="sn-brightness-panel" hidden aria-label="Map brightness">
   <output id="brightness-value" for="map-brightness"></output><input type="range" id="map-brightness" min="35" max="120" aria-label="Map brightness">
 </section>
-<button type="button" class="sheet-go" id="sn-latest-offers" data-act="latest-offers">Latest offers</button>
 <aside id="sn-news" aria-label="Video news" hidden>
   <div id="sn-news-pins"></div>
 </aside>
@@ -684,6 +670,7 @@ textarea.field,#sn-support-matter{min-height:88px}
   <button type="button" id="sn-portions">PORTIONS</button>
 </nav>
 
+<button id="sn-radar" class="radar-face" type="button" aria-label="Radar" aria-expanded="false" aria-controls="radar-section"><span class="radar-sweep"></span><span id="sn-radar-blips" class="radar-blips"></span></button>
 <button type="button" id="sn-me" aria-label="Login"><span class="ph">IN</span></button>
 <button type="button" id="gps" aria-label="GPS">GPS</button>
 
@@ -722,7 +709,34 @@ textarea.field,#sn-support-matter{min-height:88px}
   <section class="profile-section"><h3>Crawlers</h3><p id="sn-crawler-state" class="note" role="status"></p><button class="sheet-go" type="button" id="sn-restart-crawlers">Re-initiate crawlers</button></section>
   <button class="sheet-go" type="button" id="sn-connect-monitor">Connect readings file</button>
   <details><summary>Read this computer’s hardware</summary><p>Download the helper to your computer. With Python installed, run <code>python -m pip install psutil</code>, then <code>python astranov_monitor.py</code>. Connect the generated <code>astranov-resources.json</code> file here in desktop Chrome or Edge. Keep the helper running while monitoring. On Windows, CPU temperature can be read when LibreHardwareMonitor is running and exposes a CPU sensor.</p><a href="/downloads/astranov_monitor.py" download>Download hardware monitor</a></details>
-</section><section id="radar-section" hidden><header><b>Radar</b><button class="sheet-x" type="button" id="radar-close" aria-label="Close radar">×</button></header><div id="radar-display"></div><div id="radar-panel"><p id="radar-heading"></p><div id="radar-targets"></div></div></section></div>
+</section>
+<section id="radar-section" aria-labelledby="radar-title" hidden>
+  <header><b id="radar-title">Nearby drivers</b><button class="sheet-x" type="button" id="radar-close" aria-label="Close radar">×</button></header>
+  <div class="radar-scan">
+    <div id="radar-display" class="radar-face" aria-hidden="true"><span class="radar-sweep"></span><span id="radar-drawer-blips" class="radar-blips"></span></div>
+    <div>
+      <div class="radar-controls">
+        <label>Driver visibility
+          <select id="radar-team">
+            <option value="all">All drivers</option><option value="native">My team · Blue</option><option value="red">Other teams · Red</option>
+            <option value="partner">Partners only</option><option value="guest">Guests only</option><option value="off">Hide all drivers</option>
+          </select>
+        </label>
+        <label>Scan radius
+          <select id="radar-range"><option value="0.8">800 m</option><option value="2">2 km</option><option value="5">5 km</option></select>
+        </label>
+        <button id="radar-center" class="sheet-go" type="button">Center on me</button>
+      </div>
+      <p id="radar-heading" class="note"></p>
+    </div>
+  </div>
+  <p id="radar-scan-status" class="note" role="status"></p>
+  <div id="radar-targets" class="radar-targets"></div>
+  <details class="radar-offers">
+    <summary>Latest offers <span id="radar-offer-count"></span></summary>
+    <div id="sn-public-offer-list"></div>
+  </details>
+</section></div>
   <div id="sn-drawer-cart" hidden></div>
   <div id="sn-drawer-context"></div>
 </div>
@@ -732,10 +746,10 @@ textarea.field,#sn-support-matter{min-height:88px}
 <div id="toast" role="status"></div>
 <div id="line" role="status"></div>
 
-<script src="/js/vendor/leaflet.js?v=4486"></script>
-<script src="/js/spacenet/partners/types.js?v=4486"></script>
-<script src="/js/spacenet/partners/client.js?v=4486"></script>
-<script src="/js/spacenet/app.js?v=4486"></script>
-<script src="/js/spacenet/auth.js?v=4486"></script>
+<script src="/js/vendor/leaflet.js?v=4487"></script>
+<script src="/js/spacenet/partners/types.js?v=4487"></script>
+<script src="/js/spacenet/partners/client.js?v=4487"></script>
+<script src="/js/spacenet/app.js?v=4487"></script>
+<script src="/js/spacenet/auth.js?v=4487"></script>
 </body>
 </html>
