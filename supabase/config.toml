@@ -13,7 +13,7 @@ verify_jwt = false
 verify_jwt = false
 
 [functions.vendor-crawler]
-verify_jwt = false
+verify_jwt = true
 
 [functions.order-intake]
 verify_jwt = false

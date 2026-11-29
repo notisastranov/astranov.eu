@@ -8,54 +8,65 @@ jobs:
       - uses: actions/checkout@v4
       - name: Tree lock (no overlay scripts)
         run: |
-          set -e
+          set -euo pipefail
           if grep -E 'spacenet/(earth-|money-|pay-|fill-|talk-|land-|pizza-|auth-[0-9]|sn-shell-)' index.html; then
             echo "TREE LOCK fail: overlay in index.html" >&2
             exit 1
           fi
-          n=$(grep -c 'script src="/js/spacenet/' index.html || true)
-          if [ "$n" -gt 2 ]; then
-            echo "TREE LOCK fail: $n spacenet scripts (max 2: app.js auth.js)" >&2
-            exit 1
-          fi
+          node <<'JS'
+          const {readFileSync} = require("node:fs");
+          const html = readFileSync("index.html", "utf8");
+          const allowed = [
+            "/js/spacenet/app.js",
+            "/js/spacenet/auth.js",
+            "/js/spacenet/partners/types.js",
+            "/js/spacenet/partners/client.js"
+          ];
+          const scripts = Array.from(html.matchAll(/<script\b[^>]*\bsrc=["'](\/js\/spacenet\/[^"'?]+)(?:\?[^"']*)?["']/g), match => match[1]);
+          if (!allowed.slice(0, 2).every(path => scripts.includes(path)) ||
+              scripts.some(path => !allowed.includes(path)) || new Set(scripts).size !== scripts.length) {
+            throw Error("TREE LOCK fail: unexpected, duplicate, or missing SpaceNet scripts");
+          }
+          JS
           echo "TREE LOCK ok"
-          if ! grep -q 'sb-anon' api/space.js; then
-            echo "ANON LOCK fail: api/space.js must require lib/sb-anon" >&2
+          space_handler=lib/http/space.js
+          if ! grep -q 'sb-anon' "$space_handler"; then
+            echo "ANON LOCK fail: lib/http/space.js must require lib/sb-anon" >&2
             exit 1
           fi
           if ! grep -q 'public-config' lib/sb-anon.js; then
             echo "ANON LOCK fail: lib/sb-anon.js must fall back to edge public-config" >&2
             exit 1
           fi
-          if ! grep -q 'need: "gps"' api/space.js; then
+          if ! grep -q 'need: "gps"' "$space_handler"; then
             echo "DARK GUEST fail: space GET without GPS must not hit Supabase" >&2
             exit 1
           fi
-          if grep -E 'select=id,kind,lat,lng,body|,body,updated_at' api/space.js; then
+          if grep -E 'select=id,kind,lat,lng,body|,body,updated_at' "$space_handler"; then
             echo "EGRESS fail: space GET must not select body (photos)" >&2
             exit 1
           fi
-          if ! grep -q 'body->>name' api/space.js; then
+          if ! grep -q 'body->>name' "$space_handler"; then
             echo "EGRESS fail: space GET must project body->>name" >&2
             exit 1
           fi
-          if ! grep -q 'Vercel-CDN-Cache-Control' api/space.js; then
+          if ! grep -q 'Vercel-CDN-Cache-Control' "$space_handler"; then
             echo "CACHE fail: space GET must set Vercel-CDN-Cache-Control" >&2
             exit 1
           fi
-          if ! grep -q 's-maxage=120' api/space.js; then
+          if ! grep -q 's-maxage=120' "$space_handler"; then
             echo "CACHE fail: space GPS GET must CDN-cache" >&2
             exit 1
           fi
-          if ! grep -q 'auth/v1/user' api/space.js; then
+          if ! grep -q 'auth/v1/user' "$space_handler"; then
             echo "WRITE LOCK fail: space POST must require signed user" >&2
             exit 1
           fi
-          if ! grep -q 'GPS recalibrate' index.html; then
+          if ! grep -q 'id="gps"' index.html; then
             echo "GPS LOCK fail: index must keep a visible GPS recalibrate control" >&2
             exit 1
           fi
-          if ! grep -q 'getCurrentPosition' index.html; then
+          if ! grep -q 'navigator.geolocation.getCurrentPosition' js/spacenet/app.js; then
             echo "GPS LOCK fail: GPS must bind geolocation in the shell" >&2
             exit 1
           fi
@@ -75,10 +86,45 @@ jobs:
               exit 1
             fi
           fi
-          node -e "require('./api/sms.js'); require('./api/space.js'); require('./lib/sb-anon.js');"
+          node -e "require('./api/[...path].js'); require('./lib/http/space.js'); require('./lib/sb-anon.js');"
+          npm test
       - name: Invoke (keys stay in Supabase)
         run: |
-          curl -sS --max-time 150 -X POST "https://lkoatrkhuigdolnjsbie.supabase.co/functions/v1/vercel-push" \
+          set -euo pipefail
+          response=$(mktemp)
+          trap 'rm -f "$response"' EXIT
+          curl -fsS --max-time 150 -X POST "https://lkoatrkhuigdolnjsbie.supabase.co/functions/v1/vercel-push" \
             -H "Content-Type: application/json" \
-            -d '{"ref":"main"}'
-          echo
+            -d '{"ref":"main"}' -o "$response"
+          node - "$response" <<'JS'
+          const {readFileSync} = require("node:fs");
+          const report = JSON.parse(readFileSync(process.argv[2], "utf8"));
+          if (report.readyState !== "READY") {
+            const state = ["BUILDING", "QUEUED", "ERROR", "CANCELED"].includes(report.readyState) ? report.readyState : "UNKNOWN";
+            throw Error("Vercel deployment did not reach READY. State: " + state);
+          }
+          console.log("Vercel reports the deployment is ready.");
+          JS
+      - name: Verify the production build
+        run: |
+          set -euo pipefail
+          version=$(tr -d '[:space:]' < VERSION)
+          if [[ ! "$version" =~ ^[0-9]{4,}$ ]]; then
+            echo "VERSION is not a numeric build."
+            exit 1
+          fi
+          check_build() {
+            curl -fsS --max-time 8 -H "Cache-Control: no-cache" "$1/api/version?release=$version" |
+              node -e 'const body=JSON.parse(require("node:fs").readFileSync(0,"utf8")); process.exit(body.latest===process.argv[1]?0:1)' "$version" &&
+            curl -fsS --max-time 8 -H "Cache-Control: no-cache" "$1/?release=$version" |
+              grep -F "<meta name=\"astranov-build\" content=\"$version\"" >/dev/null
+          }
+          for attempt in 1 2 3 4 5; do
+            if check_build https://astranov-astranov.vercel.app && check_build https://astranov.eu; then
+              echo "Vercel and astranov.eu serve build $version."
+              exit 0
+            fi
+            if [ "$attempt" -lt 5 ]; then sleep 5; fi
+          done
+          echo "Build $version is not visible on both production origins."
+          exit 1

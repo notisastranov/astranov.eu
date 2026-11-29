@@ -1,3 +1,19 @@
+-- Older production invoices call their issuance timestamp created_at.
+do $$
+begin
+  if not exists (
+    select 1 from information_schema.columns
+    where table_schema='public' and table_name='invoices' and column_name='issued_at'
+  ) then
+    alter table public.invoices add column issued_at timestamptz;
+    update public.invoices set issued_at=created_at;
+    alter table public.invoices alter column issued_at set default now();
+    alter table public.invoices alter column issued_at set not null;
+  end if;
+end
+$$;
+alter table public.invoices add column if not exists mydata_mark text;
+
 -- Extend existing records without resetting dates or deleting any history.
 alter table public.sn_transactions drop constraint if exists sn_transactions_retain_ge_5y;
 alter table public.sn_transactions alter column retain_until set default (now() + interval '6 years');

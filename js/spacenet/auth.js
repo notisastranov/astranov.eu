@@ -99,7 +99,7 @@
     var activity = {};
     ["client", "vendor", "driver", "support", "ambassador", "partner", "admin", "owner"].forEach(function (role) {
       var granted = account.creator || account.roles?.includes(role);
-      if (["client", "vendor", "driver"].includes(role) || granted) {
+      if (["client", "vendor"].includes(role) || granted) {
         if(!account.creator && account.roleSwitches?.[role]===false) return;
         activity[role] = saved && typeof saved[role] === "boolean" ? saved[role] : granted || role === "client" || account.roleSwitches?.[role]===true;
       }
@@ -459,15 +459,10 @@
       else if (inNow && window.SN && SN.avcGet) mine = Math.round(SN.avcGet()).toLocaleString("en-GB") + " ⭐";
       else mine = "0.00 ⭐";
     } catch (e) { mine = inNow ? "" : "0.00 ⭐"; }
-    var roles = activeRoles();
-    function roleBtn(id, label, glyph) {
-      var on = !!roles[id];
-      return '<button type="button" class="go role ' + id + (on ? " on" : "") + '" data-act="role-set" data-role="' + id + '"><i>' + glyph + "</i><b>" + label + "</b><em>" + (on ? "ON" : "OFF") + "</em></button>";
-    }
     body.innerHTML =
       '<div class="who">' + face(u) + "<div><b>" + String(name).replace(/[<>]/g, "") + "</b><span>" + (inNow ? String(mail).replace(/[<>]/g, "") : "Not signed in") + "</span></div></div>" +
       (inNow && mine ? '<p class="note">' + mine + "</p>" : "") +
-      Object.keys(roles).map(id=>roleBtn(id,id==="driver"?"DELIVERY DRIVER":id.toUpperCase(),id[0].toUpperCase())).join("") +
+
       (inNow
         ? '<input id="sn-newpass" type="password" placeholder="Astranov password" autocomplete="new-password"/>' +
           '<button type="button" class="go" data-act="set-pass">SET ASTRANOV PASSWORD</button>' +
@@ -475,8 +470,7 @@
         : '<button type="button" class="go" data-act="google">GOOGLE</button>' +
           '<input id="sn-mail" type="email" placeholder="Astranov email" autocomplete="username"/>' +
           '<input id="sn-pass" type="password" placeholder="Astranov password" autocomplete="current-password"/>' +
-          '<button type="button" class="go" data-act="mail-in">SIGN IN</button>') +
-      '<p class="note">' + (inNow ? "Choose the roles you want to use." : "Roles on this control: client · delivery driver · vendor (LOGIN to activate). Google creates and verifies the id. No SMS.") + "</p>";
+          '<button type="button" class="go" data-act="mail-in">SIGN IN</button>');
   }
   function openMe() {
     css();
@@ -502,14 +496,6 @@
         }
         if (act === "out") { out(); fillBody(); return; }
         if (act === "terms") { talk("Terms: work legal at that GPS. Notis activates roles."); return; }
-        if (act === "role-set") {
-          if (!user() || !user().email) { google(); return; }
-          var role = b.getAttribute("data-role") || "";
-          if (!Object.hasOwn(activeRoles(),role)) return;
-          toggleRole(role);
-          fillBody();
-          return;
-        }
       });
     }
     fillBody();
