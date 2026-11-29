@@ -1,5 +1,5 @@
 /*
- * SpaceNet 4489
+ * SpaceNet 4490
  *
  * Astranov Script is the project's name for this stack:
  * - JavaScript for the SpaceNet browser app and Node.js API handlers.
@@ -11,7 +11,7 @@
  */
 (function () {
   "use strict";
-  var VER = "4489";
+  var VER = "4490";
   var INTRO_MS = 13000;
   var LAND = [], BORDERS = [];
   function unpackLines(pack) {
@@ -2753,7 +2753,6 @@
   function paintViewBtn() {
     syncAmbient();
     var global = globalViewActive();
-    $("sn-globe-options").hidden = !global;
     $("q").placeholder = global ? "Search the globe" : "Search crawlers and commands";
     $("q").setAttribute("aria-label",$("q").placeholder);
     var inBtn = $("sn-view"), outBtn = $("sn-view-out");
@@ -7051,7 +7050,9 @@
       '<button type="button" id="home-update" class="home-update-button" data-act="home-update">Update and restart SpaceNet</button>' +
       '<p class="note" id="home-update-status" role="status"></p></section>' +
       '<section class="profile-section"><button class="home-update-button" data-act="home-install">Install and connected devices · AV€</button></section>' +
-      '<section class="profile-section"><button class="home-update-button" data-act="home-news">News and crawlers</button></section></article>';
+      '<section class="profile-section"><button class="home-update-button" data-act="home-news">News and crawlers</button></section>' +
+      (globalViewActive() ? '<section class="profile-section"><button class="home-update-button" data-act="globe-options">Globe layers</button></section>' : '') +
+      '</article>';
   }
   function syncHomeControls() {
     var slider = $("map-brightness");
@@ -9246,7 +9247,7 @@
     if (navigator.serviceWorker) {
       try { navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(function () {}); } catch (e) {}
     }
-    window.__SN_4489 = true;
+    window.__SN_4490 = true;
     window.SN = {
       talk: talk, say: say, cam: cam,
       getMap: function () { return map; },
