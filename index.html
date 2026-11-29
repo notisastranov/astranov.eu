@@ -4,13 +4,13 @@
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no"/>
 <title>Astranov SpaceNet</title>
-<meta name="astranov-build" content="4489"/>
+<meta name="astranov-build" content="4490"/>
 <meta name="theme-color" content="#02040a"/>
 <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate"/>
 <link rel="manifest" href="/manifest.webmanifest"/>
 <link rel="apple-touch-icon" href="/apple-touch-icon.png"/>
 <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png"/>
-<link rel="stylesheet" href="/js/vendor/leaflet.css?v=4489"/>
+<link rel="stylesheet" href="/js/vendor/leaflet.css?v=4490"/>
 <style>
 :root{
   --bg:#02040a; --fg:#e8fbff; --muted:#8ec8d8; --accent:#4df0ff;
@@ -35,14 +35,18 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font-family:
 button,input{font-family:inherit}
 button{cursor:pointer}
 
-/* Top row: burger · ASTRANOV.EU · money — compact, restrained glow */
 #top{
   position:fixed;z-index:50;top:0;left:0;right:0;
   height:calc(var(--safe-t) + var(--top-row));
-  display:grid;grid-template-columns:var(--ctrl) minmax(36px,1fr) max-content minmax(30px,1fr) minmax(var(--ctrl),auto);align-items:center;gap:4px;
-  padding:0 var(--safe-r) 2px var(--safe-l);pointer-events:none;box-sizing:border-box;
+  display:grid;grid-template-columns:minmax(0,1fr) max-content minmax(0,1fr);align-items:center;gap:4px;
+  padding:0 max(var(--safe-l),var(--safe-r)) 2px;pointer-events:none;box-sizing:border-box;
 }
-#top > *{pointer-events:auto}
+#top button{pointer-events:auto}
+.top-controls{display:flex;gap:4px;align-items:center;min-width:0}
+#top :is(#sn-burger,#sn-radar){flex:none}
+#top #sn-resources{flex:1;min-width:0}
+#top #sn-money{margin-left:auto}
+#top #sn-money .tgt{min-width:0;overflow:hidden;text-overflow:ellipsis}
 #sn-burger{
   width:var(--ctrl);height:var(--ctrl);border-radius:10px;border:1px solid rgba(77,240,255,.7);
   background:rgba(4,16,28,.94);color:#4df0ff;font:700 18px/1 system-ui;
@@ -182,7 +186,7 @@ body.delivery-flash::after{content:"";position:fixed;inset:0;z-index:85;pointer-
 .sn-ai-status{margin:0 0 8px;color:var(--muted);font-size:12px}
 
 .radar-face{position:relative;overflow:hidden;border:1px solid #387382;border-radius:50%;background:#061626;box-shadow:inset 0 0 12px #4df0ff27}
-#sn-radar{position:fixed;z-index:52;left:var(--safe-l);bottom:calc(var(--safe-b) + var(--drawer-h) + var(--gap));width:var(--ctrl);height:var(--ctrl);padding:0}
+#sn-radar{width:var(--ctrl);height:var(--ctrl);padding:0}
 #sn-radar[aria-expanded="true"]{border-color:#88eeff;box-shadow:0 0 12px #4df0ff55}
 #radar-display{width:92px;height:92px}
 .radar-scan{display:grid;grid-template-columns:auto minmax(0,1fr);gap:12px;align-items:center}
@@ -209,7 +213,6 @@ body.delivery-flash::after{content:"";position:fixed;inset:0;z-index:85;pointer-
 #drawer:has(#sn-resource-dialog:not([hidden])) #drawer-tools{flex:1 1 auto;max-height:none}
 #drawer:has(#radar-section:not([hidden])) #drawer-tools{flex:1 1 auto;max-height:none}
 .radar-face::after{content:"";position:absolute;top:50%;left:50%;width:4px;height:4px;border-radius:50%;background:white;transform:translate(-50%,-50%)}
-#sn-money{grid-column:5}
 .radar-sweep{
   position:absolute;inset:0;border-radius:50%;
   background:
@@ -257,11 +260,12 @@ body.delivery-flash::after{content:"";position:fixed;inset:0;z-index:85;pointer-
   right:var(--safe-r)!important;left:auto!important;top:auto!important;
   bottom:calc(var(--safe-b) + var(--drawer-h) + var(--gap))!important;
   width:var(--ctrl);height:var(--ctrl);border-radius:10px;border:1px solid rgba(77,240,255,.7);
-  display:grid;place-items:center;background:rgba(4,16,28,.94);color:#4df0ff;font:21px/1 system-ui;
+  display:grid;place-items:center;background:rgba(4,16,28,.94);color:#65ccff;
   box-shadow:0 0 6px rgba(77,240,255,.16);padding:0;
 }
+#gps svg{width:24px;height:24px;filter:drop-shadow(0 0 3px #2c8fff)}
 
-body.drawer-covers-map-controls :is(#gps,#sn-me,#sn-radar){visibility:hidden}
+body.drawer-covers-map-controls :is(#gps,#sn-me){visibility:hidden}
 .sn-self-pin{box-sizing:border-box;display:grid!important;place-items:center;border:2px solid #ccf8ff;border-radius:50%;background:#0761be;box-shadow:0 0 0 4px #4bc9ff44,0 0 12px #62d6ff}
 .sn-self-pin span{width:7px;height:7px;background:#f4fdff;border-radius:50%;pointer-events:none}
 .gps-view-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;margin:6px 0 12px}
@@ -275,8 +279,6 @@ body.drawer-covers-map-controls :is(#gps,#sn-me,#sn-radar){visibility:hidden}
 .gps-location-tools input{accent-color:#4fc5ff}
 #sn-gps-status{margin:0 0 7px}
 #sn-gps-status:empty{display:none}
-#sn-globe-options{position:fixed;z-index:52;right:calc(var(--safe-r) + var(--ctrl) + var(--gap));bottom:calc(var(--safe-b) + var(--drawer-h) + var(--gap));min-height:var(--ctrl);margin:0;padding:0 10px;border-radius:10px;background:#081e30;color:#bdedff;border:1px solid #4ba5be;font-size:12px;font-weight:750}
-#sn-globe-options[hidden],body.drawer-covers-map-controls #sn-globe-options{display:none}
 #sn-globe-pins{position:fixed;inset:0;z-index:34;pointer-events:none}
 #sn-globe-pins[hidden],.globe-pin[hidden]{display:none}
 .globe-pin{position:absolute;left:0;top:0;display:grid;place-items:center;width:29px;height:29px;margin:-14px 0 0 -14px;padding:0;border-radius:50%;border:1px solid #ffe096;background:#332512;color:#ffeb9f;box-shadow:0 0 12px #f9bc5277;pointer-events:auto;font:18px/1 system-ui}
@@ -658,11 +660,16 @@ textarea.field,#sn-support-matter{min-height:88px}
 <div id="sn-topchrome-drag" class="sn-trivial-law" aria-hidden="true"></div>
 
 <header id="top">
-  <button type="button" id="sn-burger" aria-label="Menu" aria-expanded="false" aria-controls="menu">☰</button>
-  <button type="button" id="sn-resources" aria-label="Device resources" aria-description="Battery, RAM, CPU and network" aria-controls="sn-resource-dialog" aria-expanded="false"><span id="sn-resource-legend" aria-hidden="true"><span>BAT</span><span>RAM</span><span>CPU</span><span>NET</span></span><canvas id="sn-spark" width="100" height="42" aria-hidden="true"></canvas></button>
+  <div class="top-controls">
+    <button type="button" id="sn-burger" aria-label="Menu" aria-expanded="false" aria-controls="menu">☰</button>
+    <button type="button" id="sn-resources" aria-label="Device resources" aria-description="Battery, RAM, CPU and network" aria-controls="sn-resource-dialog" aria-expanded="false"><span id="sn-resource-legend" aria-hidden="true"><span>BAT</span><span>RAM</span><span>CPU</span><span>NET</span></span><canvas id="sn-spark" width="100" height="42" aria-hidden="true"></canvas></button>
+  </div>
   <button type="button" id="logo" aria-label="Astranov.eu Home" aria-controls="sheet" aria-expanded="false">ASTRANOV.EU</button>
+  <div class="top-controls">
+    <button id="sn-radar" class="radar-face" type="button" aria-label="Radar" aria-expanded="false" aria-controls="radar-section"><span class="radar-sweep"></span><span id="sn-radar-blips" class="radar-blips"></span></button>
+    <button type="button" id="sn-money" class="on" aria-label="Wallet"><span class="tgt">AV€</span></button>
+  </div>
   <span id="sn-radar-status" role="status"></span>
-  <button type="button" id="sn-money" class="on" aria-label="Wallet"><span class="tgt">AV€</span></button>
 </header>
 <button type="button" id="sn-pending-orders" aria-controls="sheet" hidden>Orders</button>
 
@@ -701,10 +708,12 @@ textarea.field,#sn-support-matter{min-height:88px}
   <button type="button" id="sn-portions">PORTIONS</button>
 </nav>
 
-<button id="sn-radar" class="radar-face" type="button" aria-label="Radar" aria-expanded="false" aria-controls="radar-section"><span class="radar-sweep"></span><span id="sn-radar-blips" class="radar-blips"></span></button>
 <button type="button" id="sn-me" aria-label="Login"><span class="ph">IN</span></button>
-<button type="button" id="gps" aria-label="GPS" aria-controls="sheet" title="Find my location"><span aria-hidden="true">🎯</span></button>
-<button type="button" id="sn-globe-options" aria-label="Globe layers" aria-controls="sheet" data-act="globe-options" hidden>Globe layers</button>
+<button type="button" id="gps" aria-label="GPS" aria-controls="sheet" title="Find my location">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" aria-hidden="true">
+    <circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5"/><path d="M12 2v4m0 12v4M2 12h4m12 0h4"/>
+  </svg>
+</button>
 <div id="sn-globe-pins" aria-label="Globe places" hidden></div>
 
 <div id="drawer" aria-label="Sheet">
@@ -779,10 +788,10 @@ textarea.field,#sn-support-matter{min-height:88px}
 <div id="toast" role="status"></div>
 <div id="line" role="status"></div>
 
-<script src="/js/vendor/leaflet.js?v=4489"></script>
-<script src="/js/spacenet/partners/types.js?v=4489"></script>
-<script src="/js/spacenet/partners/client.js?v=4489"></script>
-<script src="/js/spacenet/app.js?v=4489"></script>
-<script src="/js/spacenet/auth.js?v=4489"></script>
+<script src="/js/vendor/leaflet.js?v=4490"></script>
+<script src="/js/spacenet/partners/types.js?v=4490"></script>
+<script src="/js/spacenet/partners/client.js?v=4490"></script>
+<script src="/js/spacenet/app.js?v=4490"></script>
+<script src="/js/spacenet/auth.js?v=4490"></script>
 </body>
 </html>
