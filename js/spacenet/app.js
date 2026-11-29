@@ -1,5 +1,5 @@
 /*
- * SpaceNet 4488
+ * SpaceNet 4489
  *
  * Astranov Script is the project's name for this stack:
  * - JavaScript for the SpaceNet browser app and Node.js API handlers.
@@ -11,7 +11,7 @@
  */
 (function () {
   "use strict";
-  var VER = "4488";
+  var VER = "4489";
   var INTRO_MS = 13000;
   var LAND = [], BORDERS = [];
   function unpackLines(pack) {
@@ -402,7 +402,7 @@
     var panel = visRect($("panel"));
     if (isl) top = Math.max(top, isl.bottom + 12);
     if (panel) bot = Math.min(bot, panel.top - 12);
-    if (globalViewActive() && drawerH>collapsedDrawerH()+8 && $("sn-globe-search")) {
+    if (globalViewActive() && drawerH>collapsedDrawerH()+8 && ($("sn-globe-search") || $("sn-gps-controls"))) {
       top=Math.max(top,64);
       bot=Math.min(bot,h-drawerH-16);
     }
@@ -932,7 +932,7 @@
   var newsScriptRetry = 0;
   var newsFrame = 0;
 
-  var eventOutlines = [];
+  var eventOutlines = [], countryOutlinesRequest;
   var reduceRadarMotion = matchMedia("(prefers-reduced-motion: reduce)");
   function insideCountryRing(point, ring) {
     var inside = false;
@@ -1221,7 +1221,7 @@
       setDrawerHeight(newsReturnHeight || collapsedDrawerH());
       if (tile?.isConnected) tile.focus({preventScroll:true});
     });
-    fetchJson("/js/spacenet/assets/country-outlines.json?v=" + VER).then(function (rows) {
+    countryOutlinesRequest=fetchJson("/js/spacenet/assets/country-outlines.json?v=" + VER,{signal:AbortSignal.timeout(6000)}).then(function (rows) {
       if (!Array.isArray(rows)) return;
       eventOutlines = rows;
       if (regionLevel === "International") paintCountryBoundaries();
@@ -1475,11 +1475,12 @@
     regionFitting=true;regionMap.invalidateSize();
     if(countryShape){
       var bounds=country[1].find(poly=>insideCountryRing(point,poly[1][0]))?.[0];
-      regionMap.fitBounds(bounds?[[bounds[1],bounds[0]],[bounds[3],bounds[2]]]:countryShape.getBounds(),{padding:[28,60],maxZoom:10,animate:false});
+      regionMap.fitBounds(bounds?[[bounds[1],bounds[0]],[bounds[3],bounds[2]]]:countryShape.getBounds().extend(point),{padding:[28,60],maxZoom:10,animate:false});
       countryZoom=regionMap.getZoom();
     }else regionMap.setView(point,3,{animate:false});
     regionFitting=false;
     if (country) loadCityBoundaries();
+    paintCurrentLocation();
     paintViewBtn();
   }
   function stepTier(dir, sx, sy) {
@@ -1530,9 +1531,7 @@
     say(TIERS[i].name + (where ? " · " + where.lat.toFixed(2) + "," + where.lng.toFixed(2) : ""));
   }
   function pinHere(pt) {
-    here = { lat: pt.lat, lng: pt.lng };
-    window.__SN_HERE = here;
-    try { localStorage.setItem("sn:here", JSON.stringify(here)); } catch (e) {}
+    rememberMapLocation(pt);
     if (vendor) { setDrop(pt); return; }
     say("Pinned " + pt.lat.toFixed(4) + "," + pt.lng.toFixed(4) + " · tap GPS to recalibrate");
   }
@@ -1547,17 +1546,19 @@
     navigator.geolocation.getCurrentPosition(
       function (pos) {
         if (seq !== gpsSeq) return;
-        then(recordGpsFix(pos.coords));
+        then(recordGpsFix(pos.coords),pos.coords);
       },
-      function () {
+      function (error) {
+        if (seq !== gpsSeq) return;
+        if (error.code===1 && unavailable) {unavailable(error);return;}
         navigator.geolocation.getCurrentPosition(
           function (p) {
             if (seq !== gpsSeq) return;
-            then(recordGpsFix(p.coords));
+            then(recordGpsFix(p.coords),p.coords);
           },
-          function () {
+          function (error) {
             if (seq !== gpsSeq) return;
-            if (unavailable) unavailable();
+            if (unavailable) unavailable(error);
             else say("GPS denied. Long tap the globe to pin YOU. Tap GPS again to retry.");
           },
           { enableHighAccuracy: false, timeout: 12000, maximumAge: 60000 }
@@ -1566,12 +1567,15 @@
       { enableHighAccuracy: true, timeout: 8000, maximumAge: 0 }
     );
   }
+  function rememberMapLocation(pt) {
+    here={...pt};
+    window.__SN_HERE=here;
+    try { localStorage.setItem("sn:here",JSON.stringify({lat:pt.lat,lng:pt.lng})); } catch {}
+  }
   function land(pt, open) {
     intro = false;
-    here = { lat: pt.lat, lng: pt.lng };
+    rememberMapLocation(pt);
     aim = { lat: pt.lat, lng: pt.lng };
-    window.__SN_HERE = here;
-    try { localStorage.setItem("sn:here", JSON.stringify(here)); } catch (e) {}
     tierI = 3;
     flyTo(here, TIERS[3].dist);
     /* Street use starts from GPS: open city map after the fly lands. */
@@ -1596,12 +1600,160 @@
   }
   function bindGps() {
     var btn = $("gps");
-    if (!btn || btn.__snGpsLock) return;
-    btn.__snGpsLock = true;
-    btn.addEventListener("click", function (ev) {
-      ev.preventDefault(); ev.stopPropagation();
-      locate(function (pt) { land(pt, true); }); /* true = fly + open street map */
-    }, true);
+    btn.onclick=function () { requestGpsView(gpsDriving ? "driving" : "nearby"); };
+  }
+  var gpsDriving=false, gpsFollowing=false, gpsModeWatch=null, gpsModeRevision=0;
+  var gpsPanelNotice="", gpsTelemetry=null, gpsAccuracyCircle=null, regionalYouMark=null;
+  var gpsShowAccuracy=true;
+  try {gpsShowAccuracy=localStorage.getItem("sn:gps-accuracy")!=="0";} catch {}
+  function openGpsDrawer() {
+    showDrawerPlacement("GPS and map views",'<div id="sn-gps-controls"><p class="note" id="sn-gps-status" role="status"></p>'+
+      '<div class="gps-view-grid">'+[
+        ["global","◎","Global view"],["national","▱","National view"],
+        ["driving","➤","Start driving mode"],["drone","⌖","Drone view"]
+      ].map(([id,icon,label])=>'<button type="button" class="gps-view-button" aria-pressed="false" data-act="gps-view" data-id="'+id+'">'+
+        '<span class="gps-view-symbol" aria-hidden="true">'+icon+'</span><span class="gps-view-label">'+label+'</span></button>').join("")+
+      '</div><div class="gps-location-tools"><button type="button" class="sheet-go" data-act="gps-recenter">Recenter on me</button>'+
+      '<button type="button" class="sheet-go" data-act="gps-nearby">Scan nearby</button>'+
+      '<button type="button" class="sheet-go" data-act="gps-follow" hidden>Pause following</button>'+
+      '<label><input type="checkbox" id="sn-gps-accuracy"'+(gpsShowAccuracy?" checked":"")+'> Show GPS accuracy</label></div></div>');
+    if (!deliveryAttention.length) setDrawerHeight(Math.min(offerDrawerH(),Math.max(286,Math.round(innerHeight*.43))));
+    $("sn-gps-accuracy").onchange=function () {
+      gpsShowAccuracy=this.checked;
+      try {localStorage.setItem("sn:gps-accuracy",gpsShowAccuracy?"1":"0");} catch {}
+      paintCurrentLocation();
+    };
+    paintGpsDrawer();
+  }
+  function paintGpsDrawer() {
+    $("gps").classList.toggle("armed",gpsDriving);
+    var panel=$("sn-gps-controls");
+    if (!panel) return;
+    var active=globalViewActive()?"global":regionLevel==="National"?"national":cityOn?(gpsDriving?"driving":"drone"):"";
+    panel.querySelectorAll("[data-act=gps-view]").forEach(function (button) {
+      button.setAttribute("aria-pressed",String(button.dataset.id===active));
+      if (button.dataset.id==="driving") button.querySelector(".gps-view-label").textContent=gpsDriving?"Driving mode":"Start driving mode";
+    });
+    var follow=panel.querySelector("[data-act=gps-follow]");
+    follow.hidden=!gpsDriving;
+    follow.textContent=gpsFollowing?"Pause following":"Resume following";
+    var details=[];
+    if (gpsDriving) details.push(gpsFollowing?"Following your location":"Following paused");
+    if (Number.isFinite(here?.accuracy)) details.push("GPS ±"+Math.round(here.accuracy)+" m");
+    if (gpsDriving && Number.isFinite(gpsTelemetry?.speed) && gpsTelemetry.speed>=0) details.push(Math.round(gpsTelemetry.speed*3.6)+" km/h");
+    if (gpsDriving && Number.isFinite(gpsTelemetry?.heading) && gpsTelemetry.heading>=0) {
+      details.push(["N","NE","E","SE","S","SW","W","NW"][Math.round(gpsTelemetry.heading/45)%8]);
+    }
+    var status=$("sn-gps-status"), next=gpsPanelNotice || details.join(" · ");
+    if (status.textContent!==next) status.textContent=next;
+  }
+  function requestGpsView(mode) {
+    if (pickingDestination) endDestinationPick();
+    if (mode==="drone") stopDrivingMode();
+    gpsPanelNotice="Finding your location…";
+    if (!$("sn-gps-controls")) openGpsDrawer();
+    var panel=$("sn-gps-controls");
+    paintGpsDrawer();
+    locate(function (point,coords) {
+      if (!panel.isConnected) return;
+      rememberMapLocation(point);
+      gpsTelemetry={speed:coords.speed,heading:coords.heading};
+      gpsPanelNotice="";
+      if (!cityOn) openCity(point);
+      paintCurrentLocation();
+      centerStreetMap(point,mode==="driving"?18:mode==="drone"?16:17);
+      discoverNearby(point);
+      pullListings();
+      if (mode==="driving") startDrivingMode();
+      paintGpsDrawer();
+    },function (error) {
+      if (!panel.isConnected) return;
+      gpsPanelNotice=error?.code===1 ? "Allow location access in your browser to find your position." : "GPS is unavailable. Try Recenter on me again.";
+      if (here) {
+        if (!cityOn) openCity(here);
+        centerStreetMap(here,gpsDriving?18:16);
+        gpsPanelNotice="Showing your last known location. "+gpsPanelNotice;
+      }
+      paintGpsDrawer();
+    });
+  }
+  function startDrivingMode() {
+    gpsDriving=true;
+    gpsFollowing=true;
+    if (gpsModeWatch!==null) return;
+    var revision=++gpsModeRevision;
+    try {
+      gpsModeWatch=navigator.geolocation.watchPosition(function (fix) {
+        if (revision!==gpsModeRevision || !cityOn) return;
+        var point=recordGpsFix(fix.coords);
+        gpsTelemetry={speed:fix.coords.speed,heading:fix.coords.heading};
+        here=point;
+        window.__SN_HERE=point;
+        gpsPanelNotice="";
+        paintCurrentLocation();
+        if (gpsFollowing) centerStreetMap(point,18);
+        paintGpsDrawer();
+      },function (error) {
+        if (revision!==gpsModeRevision) return;
+        if (error.code===1) stopDrivingMode();
+        gpsPanelNotice=error.code===1 ? "Allow location access to resume driving mode." : "Waiting for an updated GPS position…";
+        paintGpsDrawer();
+      },{enableHighAccuracy:true,maximumAge:2500,timeout:15000});
+    } catch {
+      stopDrivingMode();
+      gpsPanelNotice="Live location tracking is unavailable.";
+    }
+  }
+  function stopDrivingMode() {
+    gpsModeRevision++;
+    if (gpsModeWatch!==null) navigator.geolocation.clearWatch(gpsModeWatch);
+    gpsModeWatch=null;
+    gpsDriving=false;
+    gpsFollowing=false;
+    gpsTelemetry=null;
+    paintGpsDrawer();
+  }
+  function setGpsFollowing(follow) {
+    if (!gpsDriving || gpsFollowing===follow) return;
+    gpsFollowing=follow;
+    if (follow && cityOn && here) centerStreetMap(here,18);
+    paintGpsDrawer();
+  }
+  async function changeGpsMapView(mode) {
+    if (mode==="drone" || mode==="driving") {requestGpsView(mode);return;}
+    var point=here || (cityOn && map ? map.getCenter() : regionLevel ? regionMap.getCenter() : pointUnder());
+    if (!point) return;
+    var revision=++gpsSeq, panel=$("sn-gps-controls"), country;
+    if (mode==="national") {
+      if (!eventOutlines.length) {
+        await countryOutlinesRequest;
+        if (revision!==gpsSeq || !panel?.isConnected) return;
+      }
+      country=eventCountry(point);
+    }
+    if (mode==="national" && !country && Number.isFinite(here?.accuracy)) {
+      gpsPanelNotice="Finding the country for this location…";
+      paintGpsDrawer();
+      var query=new URLSearchParams({op:"country-at",lat:point.lat.toFixed(4),lng:point.lng.toFixed(4)});
+      var location=await fetchJson("/api/find?"+query,{signal:AbortSignal.timeout(5500)});
+      if (revision!==gpsSeq || !panel?.isConnected) return;
+      var name=location?.country;
+      if (typeof name==="string") country=eventOutlines.find(row=>row[0].toLowerCase()===name.toLowerCase());
+    }
+    leaveCityMap();
+    gpsPanelNotice="";
+    if (mode==="global") {
+      if (regionLevel) hideRegions();
+      resetMapDrawer();
+      intro=false;
+      aim=point;
+      settleTier(2,point);
+      paintViewBtn();
+    } else {
+      showRegions(point,country);
+      if (!country) gpsPanelNotice="No country boundary at this location. Showing international view.";
+    }
+    openGpsDrawer();
   }
   var discoveredShops = [], websiteProfiles = new Map(), enrichmentRunning = false;
   async function enrichVisibleShops() {
@@ -1775,7 +1927,10 @@
     if (!map) {
       map = L.map(el, { zoomControl: false, attributionControl: true, minZoom: 12, maxZoom: 19, scrollWheelZoom: true }).setView([pt.lat, pt.lng], 16);
       setStreetLayer();
-      el.addEventListener("touchstart",e=>{if(e.touches.length>=2) routeFreeZoom=true;},{passive:true});
+      el.addEventListener("touchstart",e=>{
+        if(e.touches.length>=2) {routeFreeZoom=true;setGpsFollowing(false);}
+      },{passive:true});
+      map.on("dragstart",()=>setGpsFollowing(false));
       map.on("click", function (e) {
         if (pickingDestination) { nameDestination(e.latlng); return; }
         if (chooseWorkspacePoint(e.latlng)) return;
@@ -1793,6 +1948,7 @@
       });
       el.addEventListener("wheel", function (e) {
         if (!e.deltaY) return;
+        setGpsFollowing(false);
         wheelAt = performance.now();
         wheelDirection = Math.sign(e.deltaY);
         wheelStepped = true;
@@ -1827,17 +1983,7 @@
       try { map.setMinZoom(12); } catch (e) {}
       map.setView([pt.lat, pt.lng], Math.max(14, map.getZoom() || 16));
     }
-    if (youMark) try { map.removeLayer(youMark); } catch (e) {}
-    youMark = null;
-    if (here && isFinite(here.lat)) {
-      youMark = L.circleMarker([here.lat, here.lng], { radius: 8, color: "#4df0ff", fillColor: "#4df0ff", fillOpacity: 0.9, weight: 2, bubblingMouseEvents:false }).addTo(map);
-      youMark.on("click", function (e) {
-        if (chooseWorkspacePoint(e.latlng)) return;
-        if (pickingDestination) nameDestination(e.latlng);
-        else if(trackingAccount===checkoutAccount() && trackedOrders.some(o=>["paid","accepted"].includes(o.state))) openTrackedOrder(trackedOrders.find(o=>["paid","accepted"].includes(o.state)).id);
-        else if (!openOwnProfile() && window.SNAuth) SNAuth.open();
-      });
-    }
+    paintCurrentLocation();
     paintShopsOnMap();
     paintActorsOnMap();
     paintOrderMapPins();
@@ -1847,6 +1993,47 @@
     paintViewBtn();
     setTimeout(function () { if (map) map.invalidateSize(); paintCityRadar(); }, 80);
   }
+  function mapLocationPin(layer, click) {
+    return L.marker([here.lat,here.lng],{
+      icon:L.divIcon({className:"sn-self-pin",html:"<span></span>",iconSize:[20,20],iconAnchor:[10,10]}),
+      title:"Your location",alt:"Your location",zIndexOffset:440,bubblingMouseEvents:false
+    }).addTo(layer).on("click",click);
+  }
+  function paintCurrentLocation() {
+    if (!here || !Number.isFinite(here.lat) || !Number.isFinite(here.lng)) return;
+    var point=[here.lat,here.lng];
+    if (regionLevel && regionMap) {
+      if (!regionalYouMark) regionalYouMark=mapLocationPin(regionMap,openGpsDrawer);
+      else if (!regionalYouMark.getLatLng().equals(point)) regionalYouMark.setLatLng(point);
+    }
+    if (!cityOn || !map) return;
+    if (!youMark) youMark=mapLocationPin(map,function (e) {
+      if (chooseWorkspacePoint(e.latlng)) return;
+      if (pickingDestination) {nameDestination(e.latlng);return;}
+      var delivery=trackingAccount===checkoutAccount() && trackedOrders.find(row=>["paid","accepted"].includes(row.state));
+      if (delivery) openTrackedOrder(delivery.id);
+      else if (!openOwnProfile() && window.SNAuth) SNAuth.open();
+    });
+    else if (!youMark.getLatLng().equals(point)) youMark.setLatLng(point);
+    if (gpsShowAccuracy && Number.isFinite(here.accuracy) && here.accuracy>0) {
+      if (!gpsAccuracyCircle) {
+        gpsAccuracyCircle=L.circle(point,{radius:here.accuracy,color:"#6bdcff",weight:1,fillOpacity:.07,opacity:.62,interactive:false}).addTo(map);
+      } else {
+        if (!gpsAccuracyCircle.getLatLng().equals(point)) gpsAccuracyCircle.setLatLng(point);
+        if (gpsAccuracyCircle.getRadius()!==here.accuracy) gpsAccuracyCircle.setRadius(here.accuracy);
+      }
+    } else if (gpsAccuracyCircle) {
+      gpsAccuracyCircle.remove();
+      gpsAccuracyCircle=null;
+    }
+  }
+  function leaveCityMap() {
+    if (!cityOn) return;
+    stopDrivingMode();
+    clearCityRadar();
+    $("city").classList.remove("on");
+    cityOn=false;
+  }
   function closeCity() {
     if (!cityOn) return;
     resetMapDrawer();
@@ -1854,9 +2041,7 @@
     if (pickingDestination) { endDestinationPick(); resumeCheckout(); }
     var center = map.getCenter();
     aim = { lat: center.lat, lng: center.lng };
-    clearCityRadar();
-    $("city").classList.remove("on");
-    cityOn = false;
+    leaveCityMap();
     var f = face(aim);
     cam.yaw = f.yaw;
     cam.pitch = f.pitch;
@@ -2148,7 +2333,8 @@
         here = recordGpsFix(pos.coords);
         window.__SN_HERE = here;
         if(firstFix && driverAvailable()) refreshDispatch();
-        if (youMark && map) try { youMark.setLatLng([here.lat, here.lng]); } catch (e) {}
+        paintCurrentLocation();
+        paintGpsDrawer();
       }, function () {
         if (Date.now()-gpsFixAt > 60000) dispatchFix=null;
       }, { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 });
@@ -2582,6 +2768,7 @@
       var previous = regionLevel === "National" ? "International" : TIERS[tierI - 1]?.name;
       outBtn.textContent = previous ? "Zoom out · " + previous : "Zoom out";
     }
+    paintGpsDrawer();
   }
 
   function persistListing(row) {
@@ -3544,7 +3731,7 @@
   var fittingRoute = false;
   var routeFreeZoom=false;
   function fitOfferRoute() {
-    if(routeFreeZoom)return;
+    if(routeFreeZoom || gpsDriving || $("sn-gps-controls"))return;
     if (!map || typeof L === "undefined") return;
     var topEl = visRect($("top"));
     var drawer = visRect($("drawer"));
@@ -7288,13 +7475,17 @@
     var point=radarPosition || here;
     if (!point) return;
     if (!cityOn) openCity(point);
-    if (!map) return;
     var zoom=radarRange===.8 ? 16 : radarRange===2 ? 15 : 14;
+    centerStreetMap(point,zoom);
+  }
+  function centerStreetMap(point,zoom) {
+    if (!cityOn || !map) return;
     var top=$("top").getBoundingClientRect().bottom, bottom=$("drawer").getBoundingClientRect().top;
     var visibleCenter=(top+bottom)/2;
     var offset=bottom>top+48 ? Math.max(0,map.getSize().y/2-visibleCenter) : 0;
     var target=map.project([point.lat,point.lng],zoom).add([0,offset]);
-    map.setView(map.unproject(target,zoom),zoom);
+    var center=map.unproject(target,zoom);
+    if (map.getZoom()!==zoom || !map.getCenter().equals(center)) map.setView(center,zoom,{animate:false});
   }
   function watchRadarLocation() {
     if (!navigator.geolocation || radarWatch!==null) return;
@@ -7492,7 +7683,7 @@
       }, true);
     }
     document.addEventListener("click", function (e) {
-      if (e.target.closest("#sn-burger,#sn-pending-orders,#sn-money,#gps,#sn-me,#sn-support,#sn-view,#sn-view-out")) {
+      if (e.target.closest("#sn-burger,#sn-pending-orders,#sn-money,#sn-me,#sn-support,#sn-view,#sn-view-out")) {
         resetMapDrawer();
         setDrawerHeight(collapsedDrawerH());
       }
@@ -7507,6 +7698,10 @@
       if (!act) return;
       var id = t.getAttribute("data-id");
       var i = Number(t.getAttribute("data-i"));
+      if (act==="gps-view" && ["global","national","driving","drone"].includes(id)) changeGpsMapView(id);
+      if (act==="gps-recenter") requestGpsView(gpsDriving?"driving":"nearby");
+      if (act==="gps-follow") setGpsFollowing(!gpsFollowing);
+      if (act==="gps-nearby") scanNearbyShops();
       if (act==="globe-options") openGlobeOptions();
       if (["globe-focus","globe-pin","globe-place-save","globe-open-map"].includes(act) && globalViewActive()) {
         var place=globePlaceByKey(id);
@@ -9051,7 +9246,7 @@
     if (navigator.serviceWorker) {
       try { navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(function () {}); } catch (e) {}
     }
-    window.__SN_4488 = true;
+    window.__SN_4489 = true;
     window.SN = {
       talk: talk, say: say, cam: cam,
       getMap: function () { return map; },
@@ -9109,6 +9304,7 @@
       deviceMesh=[];
       deviceMeshAccount="";
       if (gpsWatchId!=null) {navigator.geolocation?.clearWatch(gpsWatchId);gpsWatchId=null;}
+      stopDrivingMode();
       dispatchFix=null;
       selectedDriverPin=null;
       resetMapDrawer();
