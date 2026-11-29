@@ -1,10 +1,9 @@
 -- The public map is for listings. Private locations are returned with a delivery context.
-drop policy if exists sn_listings_read on public.sn_listings;
-create policy sn_listings_read on public.sn_listings for select using (kind not in ('driver','drop','job','peer'));
-drop policy if exists sn_listings_insert on public.sn_listings;
-create policy sn_listings_insert on public.sn_listings for insert with check (kind not in ('driver','drop','job','peer'));
-drop policy if exists sn_listings_update on public.sn_listings;
-create policy sn_listings_update on public.sn_listings for update
+alter policy sn_listings_read on public.sn_listings
+using (kind not in ('driver','drop','job','peer'));
+alter policy sn_listings_insert on public.sn_listings
+with check (kind not in ('driver','drop','job','peer'));
+alter policy sn_listings_update on public.sn_listings
 using (kind not in ('driver','drop','job','peer')) with check (kind not in ('driver','drop','job','peer'));
 
 create function public.sn_map_admin(account uuid) returns boolean
@@ -327,17 +326,20 @@ begin
    return jsonb_build_object('ok',true,'call',to_jsonb(call_row));
  end if;
  if ref is not null then
-   select owner_id into peer from public.vendors where id=ref;
+   select owner_id into peer from public.vendors where id=ref and is_active;
  elsif data->>'peer' ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' then
    select id into peer from auth.users where id=(data->>'peer')::uuid;
  end if;
  if peer is null or peer=me then return jsonb_build_object('ok',true,'linked',false); end if;
- recipient_allowed:=exists(select 1 from public.vendors where owner_id=peer and is_active)
-   or exists(select 1 from public.sn_map_orders(me) o where peer in (o.vendor_account,o.buyer_account,o.driver_account))
+ recipient_allowed:=ref is not null or public.sn_order_chat_peers(me,peer)
    or exists(select 1 from public.sn_role_requests r where (r.account=me and peer=founder) or (r.account=peer and me=founder))
-   or exists(select 1 from public.sn_support_cases sc where (sc.requester,sc.agent) in ((me,peer),(peer,me)))
-   or exists(select 1 from public.sn_direct_messages d where (d.sender,d.recipient)=(me,peer) or (d.sender,d.recipient)=(peer,me));
- if not recipient_allowed then return jsonb_build_object('ok',true,'linked',false); end if;
+   or exists(select 1 from public.sn_support_cases sc where (sc.requester,sc.agent) in ((me,peer),(peer,me)));
+ if not recipient_allowed and (action not in ('map-conversation','map-voice-read') or not (
+   exists(select 1 from public.sn_direct_messages d where (d.sender,d.recipient) in ((me,peer),(peer,me)))
+   or exists(select 1 from public.sn_map_voice v where (v.sender,v.recipient) in ((me,peer),(peer,me)))
+   or exists(select 1 from public.sn_map_calls c where (c.sender,c.recipient) in ((me,peer),(peer,me))))) then
+   return jsonb_build_object('ok',true,'linked',false);
+ end if;
 
  if action='map-message' then
    if length(btrim(coalesce(data->>'text',''))) not between 1 and 1000 then raise invalid_parameter_value; end if;

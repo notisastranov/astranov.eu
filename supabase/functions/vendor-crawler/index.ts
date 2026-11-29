@@ -6,11 +6,10 @@ import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
 import { createClient } from 'npm:@supabase/supabase-js@2'
 import { businessVendorsNear, distanceMetres, sameBusinessVendor } from '../_shared/business-vendors.mjs'
 
-const cors = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': '*',
-  'Access-Control-Allow-Methods': 'POST, OPTIONS',
-  'Content-Type': 'application/json',
+const headers = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }
+
+function json(body: object, status = 200) {
+  return new Response(JSON.stringify(body), { status, headers })
 }
 
 const CAT: Record<string, { emoji: string; category: string; delivery: boolean }> = {
@@ -346,14 +345,23 @@ function mergeRows(a: any[], b: any[]) {
 }
 
 serve(async (req) => {
-  if (req.method === 'OPTIONS') return new Response('ok', { headers: cors })
+  if (req.method !== 'POST') return json({ error: 'method' }, 405)
+
+  const sbUrl = Deno.env.get('SUPABASE_URL') ?? ''
+  const anonKey = Deno.env.get('SUPABASE_ANON_KEY') ?? ''
+  const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
+  const authorization = req.headers.get('Authorization')
+  const trustedIngestion = Boolean(serviceKey && authorization === `Bearer ${serviceKey}`)
+  if (!trustedIngestion && (!anonKey || authorization !== `Bearer ${anonKey}`)) {
+    return json({ error: 'unauthorized' }, 401)
+  }
 
   try {
     const body = await req.json().catch(() => ({}))
     const lat = Number(body.lat)
     const lng = Number(body.lng)
     if (body.lat == null || body.lng == null || !isFinite(lat) || !isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
-      return new Response(JSON.stringify({ error: 'lat and lng required' }), { status: 400, headers: cors })
+      return json({ error: 'lat and lng required' }, 400)
     }
 
     // Client may send radius_km (SpaceNetBrain) or radius meters
@@ -366,7 +374,7 @@ serve(async (req) => {
 
     const [osmRows, gglRows] = await Promise.all([
       fetchOverpass(lat, lng, radius).catch(() => [] as any[]),
-      fetchGooglePlaces(lat, lng, radius).catch(() => [] as any[]),
+      trustedIngestion ? fetchGooglePlaces(lat, lng, radius).catch(() => [] as any[]) : [],
     ])
     const center = { lat, lng }
     const catalogue = businessVendorsNear(lat, lng, radius)
@@ -399,34 +407,40 @@ serve(async (req) => {
       .slice(0, 250)
     const rows = [...catalogueRows, ...providerRows]
 
-    const sbUrl = Deno.env.get('SUPABASE_URL') ?? ''
-    const sbKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
     let upserted = 0
     let dbError: string | null = null
-
     let published = rows
-    if (rows.length && sbUrl && sbKey) {
-      const sb = createClient(sbUrl, sbKey)
+    if (rows.length && sbUrl) {
+      // The public map supplies the anon key. Only an explicit service-role
+      // request can use paid Google discovery or persist crawler observations.
+      const sb = createClient(sbUrl, trustedIngestion ? serviceKey : anonKey)
       const ids = rows.map(r => r.osm_id)
-      const { data: existing, error: readError } = await sb.from('vendors').select('osm_id').in('osm_id', ids)
-      if (readError) throw readError
-      const known = new Set((existing || []).map(r => r.osm_id))
-      const fresh = rows.filter(r => !known.has(r.osm_id)).map(r => ({ ...r, id: r.id || r.osm_id }))
-      if (fresh.length) {
-        const { error } = await sb.from('vendors').upsert(fresh, { onConflict: 'id', ignoreDuplicates: true })
-        if (error) dbError = error.message
-        else upserted = fresh.length
+      const fields = 'id,osm_id,name,category,emoji,lat,lng,address,tags,items,is_active'
+      const readSaved = () => sb.from('vendors').select(fields).in('osm_id', ids)
+      let { data: saved, error: readError } = await readSaved()
+      if (readError) dbError = 'storage_unavailable'
+      if (trustedIngestion && !readError) {
+        const known = new Set((saved || []).map(r => r.osm_id))
+        const fresh = rows.filter(r => !known.has(r.osm_id)).map(r => ({ ...r, id: r.id || r.osm_id }))
+        if (fresh.length) {
+          const { error } = await sb.from('vendors').upsert(fresh, { onConflict: 'id', ignoreDuplicates: true })
+          if (error) dbError = 'storage_unavailable'
+          else {
+            upserted = fresh.length
+            const refreshed = await readSaved()
+            if (!refreshed.error) saved = refreshed.data
+          }
+        }
       }
-      const { data, error } = await sb.from('vendors').select('id,osm_id,name,category,emoji,lat,lng,address,tags,items,is_active').in('osm_id', ids).eq('is_active',true)
-      if (error) throw error
-      const freshById = new Map(rows.map(r => [r.osm_id, r]))
-      published = (data || []).map(row => {
-        const observed = freshById.get(row.osm_id)
-        return { ...row, tags:{...observed?.tags,...row.tags,
-          profile_url:row.tags?.profile_url || observed?.tags?.profile_url,
-          cover_url:row.tags?.cover_url || observed?.tags?.cover_url}, address: { ...observed?.address, ...row.address,
-          phone: row.address?.phone || observed?.address?.phone,
-          website: row.address?.website || observed?.address?.website } }
+      const savedById = new Map((saved || []).map(row => [row.osm_id, row]))
+      published = rows.filter(observed => savedById.get(observed.osm_id)?.is_active !== false).map(observed => {
+        const row = savedById.get(observed.osm_id)
+        if (!row) return observed
+        return { ...row, tags: {...observed.tags,...row.tags,
+          profile_url: row.tags?.profile_url || observed.tags?.profile_url,
+          cover_url: row.tags?.cover_url || observed.tags?.cover_url}, address: {...observed.address,...row.address,
+          phone: row.address?.phone || observed.address?.phone,
+          website: row.address?.website || observed.address?.website} }
       })
     }
     const vendors = published.sort((a, b) => distanceMetres(center, a) - distanceMetres(center, b)).map(r => ({
@@ -438,18 +452,15 @@ serve(async (req) => {
       externalOrdering:r.tags?.external_ordering === true, src:r.tags?.source, osmRef:r.osm_id, cuisine:r.tags?.cuisine
     }))
 
-    return new Response(
-      JSON.stringify({
-        ok: true,
-        count: rows.length,
-        upserted,
-        sources: { osm: osmRows.length, google: gglRows.length, catalogue: catalogueRows.length },
-        dbError,
-        vendors,
-      }),
-      { headers: cors },
-    )
-  } catch (e) {
-    return new Response(JSON.stringify({ ok: false, error: String(e) }), { status: 500, headers: cors })
+    return json({
+      ok: true,
+      count: rows.length,
+      upserted,
+      sources: { osm: osmRows.length, google: gglRows.length, catalogue: catalogueRows.length },
+      dbError,
+      vendors,
+    })
+  } catch {
+    return json({ ok: false, error: 'vendor_crawler_unavailable' }, 500)
   }
 })
