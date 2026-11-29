@@ -1,5 +1,5 @@
 /*
- * SpaceNet 4487
+ * SpaceNet 4488
  *
  * Astranov Script is the project's name for this stack:
  * - JavaScript for the SpaceNet browser app and Node.js API handlers.
@@ -11,7 +11,7 @@
  */
 (function () {
   "use strict";
-  var VER = "4487";
+  var VER = "4488";
   var INTRO_MS = 13000;
   var LAND = [], BORDERS = [];
   function unpackLines(pack) {
@@ -402,6 +402,10 @@
     var panel = visRect($("panel"));
     if (isl) top = Math.max(top, isl.bottom + 12);
     if (panel) bot = Math.min(bot, panel.top - 12);
+    if (globalViewActive() && drawerH>collapsedDrawerH()+8 && $("sn-globe-search")) {
+      top=Math.max(top,64);
+      bot=Math.min(bot,h-drawerH-16);
+    }
     if (bot - top < 80) { top = 16; bot = h - 16; }
     var cx = w / 2;
     var cy = (top + bot) / 2;
@@ -538,7 +542,7 @@
   }
   function radarTargets() {
     var targets = [];
-    newsItems.forEach(function (clip) {
+    if (!globalViewActive() || globeView.layers.news) newsItems.forEach(function (clip) {
       var location = clip.location;
       if (location.kind === "story" || clip.breaking) {
         targets.push({ lat: location.lat, lng: location.lng, label: "News · " + location.name, clip: clip });
@@ -688,6 +692,30 @@
       showRadarDetection(null);
     }
   }
+  function drawGlobeGrid() {
+    ctx.strokeStyle = "rgba(150,205,220,0.16)";
+    ctx.lineWidth = 0.5;
+    for (var lat = -75; lat <= 75; lat += 15) {
+      ctx.beginPath();
+      var first = true;
+      for (var lng = -180; lng <= 180; lng += 3) {
+        var point = project(lat, lng, cam);
+        if (!point) {first = true;continue;}
+        if (first) {ctx.moveTo(point.x, point.y);first = false;} else ctx.lineTo(point.x, point.y);
+      }
+      ctx.stroke();
+    }
+    for (var lng = -180; lng < 180; lng += 15) {
+      ctx.beginPath();
+      var first = true;
+      for (var lat = -80; lat <= 80; lat += 4) {
+        var point = project(lat, lng, cam);
+        if (!point) {first = true;continue;}
+        if (first) {ctx.moveTo(point.x, point.y);first = false;} else ctx.lineTo(point.x, point.y);
+      }
+      ctx.stroke();
+    }
+  }
   function drawGlobe(now) {
     if (!canvas || !ctx) return;
     fitView();
@@ -699,7 +727,7 @@
     }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
-    var i, p, lat, lng, first;
+    var i, p;
     for (i = 0; i < stars.length; i++) {
       ctx.fillStyle = "rgba(210,245,255," + stars[i].a + ")";
       ctx.fillRect(stars[i].x * w, stars[i].y * h, stars[i].s || 1.2, stars[i].s || 1.2);
@@ -720,25 +748,8 @@
     ctx.fillStyle = ocean; ctx.fill();
     ctx.save();
     ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.clip();
-    ctx.strokeStyle = "rgba(150,205,220,0.16)"; ctx.lineWidth = 0.5;
-    for (lat = -75; lat <= 75; lat += 15) {
-      ctx.beginPath(); first = true;
-      for (lng = -180; lng <= 180; lng += 3) {
-        p = project(lat, lng, cam);
-        if (!p) { first = true; continue; }
-        if (first) { ctx.moveTo(p.x, p.y); first = false; } else ctx.lineTo(p.x, p.y);
-      }
-      ctx.stroke();
-    }
-    for (lng = -180; lng < 180; lng += 15) {
-      ctx.beginPath(); first = true;
-      for (lat = -80; lat <= 80; lat += 4) {
-        p = project(lat, lng, cam);
-        if (!p) { first = true; continue; }
-        if (first) { ctx.moveTo(p.x, p.y); first = false; } else ctx.lineTo(p.x, p.y);
-      }
-      ctx.stroke();
-    }
+    var global = globalViewActive();
+    if (!global || globeView.layers.grid) drawGlobeGrid();
     var spec = ctx.createRadialGradient(cx - r * 0.34, cy - r * 0.38, r * 0.02, cx - r * 0.1, cy - r * 0.16, r * 0.62);
     spec.addColorStop(0, "rgba(230,248,255,0.20)");
     spec.addColorStop(1, "rgba(230,248,255,0)");
@@ -749,15 +760,16 @@
     ctx.strokeStyle = "rgba(86, 128, 156, 0.42)";
     ctx.lineWidth = 0.7;
     for (i = 0; i < LAND.length; i++) drawLand(ctx, LAND[i], cam);
-    if (tierI === 3) drawBorders();
+    if (tierI === 3 || (global && globeView.layers.borders)) drawBorders();
     var night = ctx.createLinearGradient(cx - r, cy, cx + r * 0.35, cy);
     night.addColorStop(0, "rgba(2,6,12,0.16)");
     night.addColorStop(0.55, "rgba(2,6,12,0.08)");
     night.addColorStop(1, "rgba(2,6,12,0)");
     ctx.fillStyle = night;
     ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
-    drawGlobeRadar(now);
-    if (tierI === 2) drawGlobeEventPoints();
+    if (!global || globeView.layers.sweep) drawGlobeRadar(now);
+    else pauseGlobeRadar(now);
+    if (global && globeView.layers.news) drawGlobeEventPoints();
     if (here) {
       p = project(here.lat, here.lng, cam);
       if (p) {
@@ -766,13 +778,13 @@
         ctx.strokeStyle = "rgba(232,251,255,0.8)"; ctx.lineWidth = 1.2; ctx.stroke();
       }
     }
-    drawRadarTarget(now);
+    if (!global || globeView.layers.sweep) drawRadarTarget(now);
     ctx.restore();
     ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2);
     ctx.strokeStyle = "rgba(140, 210, 230, 0.35)"; ctx.lineWidth = 1.2; ctx.stroke();
     ctx.fillStyle = "rgba(150, 180, 196, 0.35)";
     ctx.font = "600 10px system-ui,sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
-    for (i = 0; i < LABELS.length; i++) {
+    if (!global || globeView.layers.labels) for (i = 0; i < LABELS.length; i++) {
       p = project(LABELS[i].lat, LABELS[i].lng, cam);
       if (!p || p.z < 0.28) continue;
       ctx.fillText(LABELS[i].name, p.x, p.y);
@@ -1176,7 +1188,7 @@
   }
   function tickNews(now) {
     var deck = $("sn-news");
-    var show = (cityOn || tierI === 2 || tierI === 3) && !document.hidden;
+    var show = (cityOn || tierI === 2 || tierI === 3) && !document.hidden && (!globalViewActive() || globeView.layers.news);
     deck.hidden = !show;
     if (!show || !newsItems.length) previewTile(null);
     if (!show) {
@@ -1231,6 +1243,7 @@
     stepCam(now, dt);
     if (!cityOn) drawGlobe(now);
     else pauseGlobeRadar(now);
+    layoutGlobePins();
     tickNews(now);
     if (skyOn) drawSky(now);
     maybeLayout();
@@ -2553,6 +2566,10 @@
   }
   function paintViewBtn() {
     syncAmbient();
+    var global = globalViewActive();
+    $("sn-globe-options").hidden = !global;
+    $("q").placeholder = global ? "Search the globe" : "Search crawlers and commands";
+    $("q").setAttribute("aria-label",$("q").placeholder);
     var inBtn = $("sn-view"), outBtn = $("sn-view-out");
     var level = $("sn-level");
     if (level) {
@@ -3657,6 +3674,7 @@
   function paintSearchSuggest(q) {
     var box = $("sn-suggest");
     if (!box) return;
+    if (globalViewActive()) { box.hidden=true;return; }
     var rows = suggestLocal(q);
     if (!rows.length) { box.innerHTML = ""; box.hidden = true; return; }
     box.hidden = false;
@@ -6745,6 +6763,9 @@
     if (newsQuery) {
       var research='https://news.google.com/search?q='+encodeURIComponent(newsQuery);
       body='<section class="profile-section"><h3>'+escHtml(newsQuery)+'</h3>'+
+        '<button class="sheet-go" type="button" data-act="globe-topic-save" aria-pressed="'+isGlobeTopicSaved(newsQuery)+'">'+
+        (isGlobeTopicSaved(newsQuery) ? "Saved topic" : "Save topic to globe")+'</button> '+
+        '<p class="note" id="sn-globe-topic-status" role="status"></p>'+
         '<a class="sheet-go" href="'+escHtml(research)+'" target="_blank" rel="noopener noreferrer">Research across publishers</a>'+
         (newsSearchResults ? newsSearchResults.filter(row=>/^https:\/\/news\.google\.com\/rss\/articles\//.test(row.link)).map(row=>
           '<a class="news-desk-clip" href="'+escHtml(row.link)+'" target="_blank" rel="noopener noreferrer"><span>'+escHtml(row.title)+
@@ -6883,6 +6904,195 @@
       openHomeDrawer();
     });
   }
+  var globeLayers = {
+    borders:"Country outlines", labels:"Continent labels", grid:"Coordinate grid",
+    news:"News and events", sweep:"Radar sweep", saved:"Saved place pins"
+  };
+  function normalizeGlobePlace(row) {
+    if (typeof row?.name !== "string" || !row.name.trim() || !Number.isFinite(row.lat) ||
+      !Number.isFinite(row.lng) || Math.abs(row.lat)>90 || Math.abs(row.lng)>180) return null;
+    return {name:row.name.trim().slice(0,160),lat:row.lat,lng:row.lng,
+      context:String(row.context || "").slice(0,240),kind:String(row.kind || "").slice(0,40)};
+  }
+  function readGlobeView() {
+    var defaults={borders:true,labels:true,grid:false,news:false,sweep:false,saved:true};
+    var stored;
+    try { stored=JSON.parse(localStorage.getItem("sn:globe-view")) || {}; } catch { stored={}; }
+    for (var key of Object.keys(defaults)) {
+      if (typeof stored.layers?.[key]==="boolean") defaults[key]=stored.layers[key];
+    }
+    return {layers:defaults,places:Array.isArray(stored.places) ? stored.places.map(normalizeGlobePlace).filter(Boolean).slice(0,100) : [],
+      topics:Array.isArray(stored.topics) ? stored.topics.filter(q=>typeof q==="string" && q.trim() && q.length<=100).slice(0,100) : []};
+  }
+  var globeView=readGlobeView(), globePlaceResults=[], globePreview=null, globeInspected=null, globePinElements=[];
+  function globalViewActive() { return tierI===2 && !cityOn && !regionLevel; }
+  function saveGlobeView() {
+    try {localStorage.setItem("sn:globe-view",JSON.stringify(globeView));return true;}
+    catch {return false;}
+  }
+  function globePlaceKey(place) {
+    return [place.lat.toFixed(4),place.lng.toFixed(4),place.name.toLowerCase()].join(",");
+  }
+  function globeResult(place,key) {
+    var saved=globeView.places.some(row=>globePlaceKey(row)===key);
+    return '<article class="globe-result"><div><b>'+escHtml(place.name)+'</b>'+
+      (place.context && place.context!==place.name ? '<small>'+escHtml(place.context)+'</small>' : '')+
+      '</div><div class="globe-actions"><button type="button" class="sheet-go" data-act="globe-focus" data-id="'+escHtml(key)+'">Show on globe</button>'+
+      '<button type="button" class="sheet-go" data-act="globe-place-save" data-id="'+escHtml(key)+'" aria-pressed="'+saved+'">'+
+      (saved ? '★ Saved' : '☆ Save place')+'</button></div></article>';
+  }
+  function paintSavedGlobeItems() {
+    var root=$("sn-globe-saved");
+    if (!root) return;
+    root.innerHTML=globeView.places.map(place=>globeResult(place,globePlaceKey(place))).join("")+
+      globeView.topics.map(topic=>'<article class="globe-result"><div><b>'+escHtml(topic)+'</b><small>News topic</small></div>'+
+        '<div class="globe-actions"><button type="button" class="sheet-go" data-act="globe-topic-open" data-id="'+escHtml(topic)+'">Research</button>'+
+        '<button type="button" class="sheet-go" data-act="globe-topic-remove" data-id="'+escHtml(topic)+'">Remove</button></div></article>').join("") ||
+      '<p class="note">Save a place or a news topic from search to find it here.</p>';
+  }
+  function openGlobeOptions(query) {
+    if (!globalViewActive()) return;
+    showDrawerPlacement("Global view",
+      '<form id="sn-globe-search"><label for="sn-globe-query">Search places or topics</label>'+
+      '<input class="field" id="sn-globe-query" type="search" name="query" required minlength="2" maxlength="100">'+
+      '<div class="globe-actions"><button type="submit" class="sheet-go primary" value="places">Find places</button>'+
+      '<button type="submit" class="sheet-go" value="topics">Research topic</button></div></form>'+
+      '<p id="sn-globe-feedback" class="note" role="status"></p><div id="sn-globe-results"></div>'+
+      '<fieldset class="globe-layer-options"><legend>Show on globe</legend>'+
+      Object.entries(globeLayers).map(([id,label])=>'<label><input type="checkbox" value="'+id+'"'+
+        (globeView.layers[id] ? " checked" : "")+'> '+label+'</label>').join("")+'</fieldset>'+
+      '<details class="globe-saved" open><summary>Saved places and topics</summary><div id="sn-globe-saved"></div></details>');
+    var form=$("sn-globe-search"), revision=0;
+    globePlaceResults=[];
+    paintSavedGlobeItems();
+    $("sheet").querySelector(".globe-layer-options").onchange=function(event) {
+      var key=event.target.value;
+      if (!Object.hasOwn(globeLayers,key)) return;
+      globeView.layers[key]=event.target.checked;
+      if (key==="sweep" || key==="news") {
+        globeRadar.target=null;
+        globeRadar.lastFrame=0;
+        showRadarDetection(null);
+        newsRegionCheck=0;
+      }
+      var saved=saveGlobeView();
+      $("sn-globe-feedback").textContent=saved ? "" : "Layer settings are available for this visit.";
+      if (key==="saved") {globePreview=null;rebuildGlobePins();}
+    };
+    form.onsubmit=async function(event) {
+      event.preventDefault();
+      var term=form.elements.query.value.trim();
+      if (term.length<2) return;
+      if (event.submitter?.value==="topics") {researchNews(term);return;}
+      var request=++revision, status=$("sn-globe-feedback"), results=$("sn-globe-results");
+      globePlaceResults=[];
+      results.replaceChildren();
+      status.textContent="Finding places…";
+      var data=await fetchJson("/api/find?op=globe-places&q="+encodeURIComponent(term),{signal:AbortSignal.timeout(13000)});
+      if (!form.isConnected || request!==revision || !globalViewActive()) return;
+      globePlaceResults=Array.isArray(data?.places) ? data.places.map(normalizeGlobePlace).filter(Boolean) : [];
+      status.textContent=!data ? "Place search is temporarily unavailable." :
+        globePlaceResults.length ? "" : "No places found. Try a city and country or research this as a topic.";
+      results.innerHTML=globePlaceResults.map(place=>globeResult(place,globePlaceKey(place))).join("");
+    };
+    if (query) {
+      form.elements.query.value=query.slice(0,100);
+      form.requestSubmit(form.querySelector("[value=places]"));
+    }
+  }
+  function globePlaceByKey(key) {
+    return globeView.places.concat(globePreview || [],globeInspected || [],globePlaceResults).find(place=>globePlaceKey(place)===key);
+  }
+  function toggleGlobePlace(place) {
+    var key=globePlaceKey(place), index=globeView.places.findIndex(row=>globePlaceKey(row)===key);
+    if (index<0 && globeView.places.length>=100) {globeFeedback("Remove a saved place to add another.");return;}
+    if (index>=0) globeView.places.splice(index,1);
+    else globeView.places.unshift(place);
+    if (globePreview && globePlaceKey(globePreview)===key) globePreview=null;
+    globeFeedback(saveGlobeView() ? (index<0 ? "Place saved." : "Place removed.") : "The change is available for this visit.");
+    rebuildGlobePins();
+    paintSavedGlobeItems();
+    document.querySelectorAll('[data-act=globe-place-save]').forEach(function(button) {
+      if (button.dataset.id!==key) return;
+      button.setAttribute("aria-pressed",String(index<0));
+      button.textContent=index<0 ? "★ Saved" : "☆ Save place";
+    });
+  }
+  function globeFeedback(message) {
+    var status=$("sn-globe-feedback");
+    if (status) status.textContent=message;
+  }
+  function isGlobeTopicSaved(topic) {
+    return globeView.topics.some(row=>row.toLowerCase()===topic.toLowerCase());
+  }
+  function changeGlobeTopic(topic,remove) {
+    if (!remove && globeView.topics.length>=100) {
+      if ($("sn-globe-topic-status")) $("sn-globe-topic-status").textContent="Remove a saved topic to add another.";
+      return;
+    }
+    if (remove) globeView.topics=globeView.topics.filter(row=>row.toLowerCase()!==topic.toLowerCase());
+    else globeView.topics.unshift(topic);
+    var saved=saveGlobeView();
+    paintSavedGlobeItems();
+    if (drawerNews && newsQuery) paintDrawerContent();
+    if ($("sn-globe-topic-status")) $("sn-globe-topic-status").textContent=!saved ?
+      "The change is available for this visit." : remove ? "Topic removed." : "Topic saved.";
+  }
+  function rebuildGlobePins() {
+    var container=$("sn-globe-pins"), points=globeView.layers.saved ? globeView.places.slice() : [];
+    if (globePreview) {
+      var index=globeView.places.findIndex(row=>globePlaceKey(row)===globePlaceKey(globePreview));
+      if (index<0 || !globeView.layers.saved) points.unshift(globePreview);
+      else if (index>0 && globeView.layers.saved) points.unshift(points.splice(index,1)[0]);
+    }
+    container.replaceChildren();
+    globePinElements=points.map(function(place) {
+      var pin=document.createElement("button"), preview=place===globePreview && (!globeView.layers.saved || !globeView.places.includes(place));
+      pin.type="button";
+      pin.hidden=true;
+      pin.className="globe-pin"+(preview?" preview":"");
+      pin.dataset.act="globe-pin";
+      pin.dataset.id=globePlaceKey(place);
+      pin.setAttribute("aria-label",place.name);
+      pin.title=place.name;
+      pin.textContent=preview ? "●" : "★";
+      container.append(pin);
+      return {place,pin};
+    });
+  }
+  function layoutGlobePins() {
+    var container=$("sn-globe-pins"), show=globalViewActive() && globePinElements.length>0;
+    if (container.hidden!==!show) container.hidden=!show;
+    if (!show) return;
+    var visible=[], floor=view.h-drawerH-16;
+    for (var {place,pin} of globePinElements) {
+      var point=project(place.lat,place.lng,cam);
+      var hide=!point || point.z<.12 || point.y<65 || point.y>floor || point.x<16 || point.x>view.w-16 ||
+        visible.some(other=>Math.abs(point.x-other.x)<27 && Math.abs(point.y-other.y)<27);
+      if (pin.hidden!==hide) pin.hidden=hide;
+      if (hide) continue;
+      visible.push(point);
+      pin.style.transform="translate("+Math.round(point.x)+"px,"+Math.round(point.y)+"px)";
+    }
+  }
+  function focusGlobePlace(place) {
+    resetMapDrawer();
+    setDrawerHeight(collapsedDrawerH());
+    intro=false;
+    aim={lat:place.lat,lng:place.lng};
+    globePreview=place;
+    rebuildGlobePins();
+    settleTier(2,aim);
+    paintViewBtn();
+  }
+  function openGlobePin(place) {
+    globeInspected=place;
+    var key=globePlaceKey(place), saved=globeView.places.some(row=>globePlaceKey(row)===key);
+    showDrawerPlacement(place.name,(place.context && place.context!==place.name ? '<p class="note">'+escHtml(place.context)+'</p>' : '')+
+      '<div class="globe-actions"><button type="button" class="sheet-go primary" data-act="globe-open-map" data-id="'+escHtml(key)+'">Open on map</button>'+
+      '<button type="button" class="sheet-go" data-act="globe-place-save" data-id="'+escHtml(key)+'" aria-pressed="'+saved+'">'+
+      (saved ? "★ Saved" : "☆ Save place")+'</button></div><p class="note" role="status" id="sn-globe-feedback"></p>');
+  }
   function bindSearchMic() {
     var form = $("search"), inp = $("q"), mic = $("mic");
     if (form && !form.__sn) {
@@ -6905,7 +7115,7 @@
           case "orders": if(checkoutAccount()) openDispatchOrders(); else needLogin("Sign in to see delivery orders.");break;
           case "news": openNewsDesk("events");break;
           case "home": openHomeDrawer();break;
-          default: hunt(command);
+          default: if (globalViewActive()) openGlobeOptions(command); else hunt(command);
         }
         materialize(needFilter());
       });
@@ -7297,6 +7507,25 @@
       if (!act) return;
       var id = t.getAttribute("data-id");
       var i = Number(t.getAttribute("data-i"));
+      if (act==="globe-options") openGlobeOptions();
+      if (["globe-focus","globe-pin","globe-place-save","globe-open-map"].includes(act) && globalViewActive()) {
+        var place=globePlaceByKey(id);
+        if (place) {
+          if (act==="globe-focus") focusGlobePlace(place);
+          if (act==="globe-pin") openGlobePin(place);
+          if (act==="globe-place-save") toggleGlobePlace(place);
+          if (act==="globe-open-map") {
+            resetMapDrawer();
+            setDrawerHeight(collapsedDrawerH());
+            if (["country","region","state","province","continent"].includes(place.kind)) {
+              showRegions(place,place.kind==="country" ? eventCountry(place) : null);
+            } else openCity(place);
+          }
+        }
+      }
+      if (act==="globe-topic-save" && newsQuery) changeGlobeTopic(newsQuery,isGlobeTopicSaved(newsQuery));
+      if (act==="globe-topic-open" && globeView.topics.includes(id)) researchNews(id);
+      if (act==="globe-topic-remove" && globeView.topics.includes(id)) changeGlobeTopic(id,true);
       if(act==="radar-driver") {
         var driver=fleetMapMarkers.get(id);
         if (driver && driver.row.team!=="client" && radarTeamVisible(driver.row.team)) {
@@ -8805,6 +9034,7 @@
     loadVerify();
     shops = uniqPlaces(shops || []);
     bindChrome();
+    rebuildGlobePins();
     bindInstall();
     refreshPublicOffers();
     loadTxns();
@@ -8821,7 +9051,7 @@
     if (navigator.serviceWorker) {
       try { navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(function () {}); } catch (e) {}
     }
-    window.__SN_4487 = true;
+    window.__SN_4488 = true;
     window.SN = {
       talk: talk, say: say, cam: cam,
       getMap: function () { return map; },
