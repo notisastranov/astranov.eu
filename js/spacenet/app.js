@@ -2105,13 +2105,16 @@
     if (!button) return;
     var stopping=sim?.state==="stopping";
     var title=stopping ? "Stopping simulation…" : sim?.state==="starting" ? "Starting simulation…"
+      : sim?.state==="positioning" ? "Cancel simulation setup"
       : sim || simulationLocked ? "Stop simulation" : "Simulate my driver movement";
     if (button.textContent!==title) button.textContent=title;
     button.disabled=stopping || sim?.state==="starting";
     button.setAttribute("aria-pressed",String(!!sim || simulationLocked));
     $("sn-driver-both-pins").hidden=!(sim && recentGpsFix);
     var status=$("sn-driver-simulation-status"), text=simulationNotice;
-    if (sim?.state==="active") {
+    if (sim?.state==="positioning") {
+      text="Drag the pin or tap the map to choose the first shared position.";
+    } else if (sim?.state==="active") {
       var order=ownDriverOrder(), stop=order?.picked_up_at ? order.drop : order?.vendor;
       var near=stop && haversineKm(sim,stop)<=.08;
       text="Drag the Real-time location pin or tap the street map. Static location is visible only to you."+
@@ -2127,19 +2130,26 @@
     recoveryWrite("driver-vehicle",checkoutAccount(),Object.hasOwn(driverVehicles,vehicle)?vehicle:null);
     paintCurrentLocation();
   }
-  async function toggleDriverSimulation() {
+  function toggleDriverSimulation() {
     var sim=currentDriverSimulation(), account=checkoutAccount();
-    if (sim || simulationLocked) { await stopDriverSimulation(); return; }
+    if (sim || simulationLocked) { stopDriverSimulation(); return; }
     if (!canSimulateDriver()) return;
     if (!offersArmed()) { simulationNotice="Turn on Power to share the simulated driver pin."; paintDriverPinControls(); return; }
     var point=driverPosition() || here || ownDriverOrder()?.vendor || (cityOn && map?.getCenter());
     if (!point) { simulationNotice="Open a street map or get a GPS fix first."; paintDriverPinControls(); return; }
-    sim={account,session:crypto.randomUUID(),lat:point.lat,lng:point.lng,state:"starting"};
-    driverSimulation=sim;
+    driverSimulation={account,session:crypto.randomUUID(),lat:point.lat,lng:point.lng,state:"positioning"};
     simulationNotice="";
+    setGpsFollowing(false);
+    ensureDriverGps();
+    if (!cityOn) openCity(point);
+    paintCurrentLocation();
+    paintDriverPinControls();
+  }
+  async function startDriverSimulation(sim) {
+    sim.state="starting";
     paintDriverPinControls();
     var result=await dispatchRequest("simulation_start",{session:sim.session,lat:sim.lat,lng:sim.lng});
-    if (driverSimulation!==sim || checkoutAccount()!==account) return;
+    if (currentDriverSimulation()!==sim || sim.state!=="starting") return;
     if (!result.ok) {
       if (result.error!=="simulation_elsewhere") await dispatchRequest("simulation_stop",{session:sim.session});
       if (driverSimulation!==sim) return;
@@ -2152,28 +2162,33 @@
     }
     sim.state="active";
     simulationLocked=true;
-    setGpsFollowing(false);
-    ensureDriverGps();
-    if (!cityOn) openCity(sim);
     paintCurrentLocation();
     paintDriverPinControls();
+    nextDispatchPoll=0;
+    refreshDispatch();
   }
   async function stopDriverSimulation() {
     var sim=currentDriverSimulation(), account=checkoutAccount();
     if (!account || (!sim && !simulationLocked) || sim?.state==="stopping") return;
-    if (sim) sim.state="stopping";
-    paintDriverPinControls();
-    var result=await dispatchRequest("simulation_stop",sim ? {session:sim.session} : {});
-    if (checkoutAccount()!==account || currentDriverSimulation()!==sim) return;
-    if (!result.ok) {
-      if (sim) sim.state="active";
-      simulationNotice="Could not stop sharing the test pin. Try again.";
+    if (sim?.state!=="positioning") {
+      if (sim) sim.state="stopping";
       paintDriverPinControls();
-      return;
+      var result=await dispatchRequest("simulation_stop",sim ? {session:sim.session} : {});
+      if (checkoutAccount()!==account || currentDriverSimulation()!==sim) return;
+      if (!result.ok) {
+        if (sim) sim.state="active";
+        simulationNotice="Could not stop sharing the test pin. Try again.";
+        paintDriverPinControls();
+        return;
+      }
     }
     driverSimulation=null;
     simulationLocked=false;
     simulationNotice="Simulation stopped.";
+    if (cityOn && !routeLayer && sim?.minimumZoom!==undefined) {
+      fittingRoute=true;
+      try { map.setMinZoom(sim.minimumZoom); } finally { fittingRoute=false; }
+    }
     paintCurrentLocation();
     paintDriverPinControls();
     nextDispatchPoll=0;
@@ -2181,12 +2196,13 @@
   }
   function moveDriverSimulation(point) {
     var sim=currentDriverSimulation();
-    if (!sim || sim.state!=="active" || !canSimulateDriver() ||
+    if (!sim || !["positioning","active"].includes(sim.state) || !canSimulateDriver() ||
         ![point.lat,point.lng].every(Number.isFinite) || Math.abs(point.lat)>90) return false;
     sim.lat=point.lat;
     sim.lng=((point.lng+180)%360+360)%360-180;
     paintCurrentLocation();
     paintDriverPinControls();
+    if (sim.state==="positioning") {startDriverSimulation(sim);return true;}
     nextDispatchPoll=0;
     refreshDispatch();
     return true;
@@ -2196,10 +2212,10 @@
     if (!cityOn || !sim || !recentGpsFix) return;
     var bounds=L.latLngBounds([sim,recentGpsFix]);
     if (routeLayer) bounds.extend(routeLayer.getBounds());
-    var maximum=Math.max(2,Math.min(map.getMinZoom(),map.getBoundsZoom(bounds,false,[44,drawerH+80])));
-    map.setMinZoom(maximum);
+    sim.minimumZoom ??= map.getMinZoom();
     fittingRoute=true;
     try {
+      map.setMinZoom(2);
       map.fitBounds(bounds,{paddingTopLeft:[22,62],paddingBottomRight:[22,drawerH+16],maxZoom:17,animate:false});
     } finally { fittingRoute=false; }
   }
@@ -2223,10 +2239,9 @@
   }
   function paintCurrentLocation() {
     var sim=currentDriverSimulation(), driver=activeDeliveryDriver(), vehicle=driver ? ownDriverVehicle() : "";
-    var testing=sim && sim.state!=="starting";
     var remoteSimulation=simulationLocked && !sim;
-    var privateGps=testing || remoteSimulation;
-    var location=remoteSimulation ? null : testing ? sim : driver ? driverPosition() || here : here;
+    var privateGps=!!sim || remoteSimulation;
+    var location=remoteSimulation ? null : sim || (driver ? driverPosition() || here : here);
     if (regionLevel && regionMap && location) {
       if (!regionalYouMark) regionalYouMark=mapLocationPin(regionMap,location,openGpsDrawer);
       else if (!regionalYouMark.getLatLng().equals(location)) regionalYouMark.setLatLng(location);
@@ -2250,9 +2265,12 @@
     if (location && youMark) {
       var label=driver ? "Real-time location" : "Your location";
       paintSelfPin(youMark,vehicle,label);
-      if (testing && !youMark.getTooltip()) youMark.bindTooltip("Real-time location · Simulation",{direction:"top",permanent:true});
-      else if (!testing && youMark.getTooltip()) youMark.unbindTooltip();
-      if (sim?.state==="active" && canSimulateDriver()) youMark.dragging?.enable();
+      if (sim) {
+        var message=sim.state==="positioning" ? "Choose a test position" : "Real-time location · Simulation";
+        if (!youMark.getTooltip()) youMark.bindTooltip(message,{direction:"top",permanent:true});
+        else if (youMark.getTooltip().getContent()!==message) youMark.setTooltipContent(message);
+      } else if (youMark.getTooltip()) youMark.unbindTooltip();
+      if (sim && ["positioning","active"].includes(sim.state) && canSimulateDriver()) youMark.dragging?.enable();
       else {youMark.dragging?.disable();youMark.__snDragging=false;}
       if (!youMark.__snDragging && !youMark.getLatLng().equals(location)) youMark.setLatLng(location);
     }
@@ -2260,7 +2278,7 @@
     if (privateGps && actual) {
       if (!staticYouMark) staticYouMark=mapLocationPin(map,actual);
       else if (!staticYouMark.getLatLng().equals(actual)) staticYouMark.setLatLng(actual);
-      var nearby=testing && map.latLngToLayerPoint(actual).distanceTo(map.latLngToLayerPoint(sim))<22;
+      var nearby=sim && map.latLngToLayerPoint(actual).distanceTo(map.latLngToLayerPoint(sim))<22;
       paintSelfPin(staticYouMark,nearby?"static-near":"static","Static location");
       if (!staticYouMark.getTooltip()) staticYouMark.bindTooltip("Static location",{direction:"bottom",permanent:true});
     } else if (staticYouMark) {
@@ -2281,7 +2299,7 @@
   }
   function leaveCityMap() {
     if (!cityOn) return;
-    if (currentDriverSimulation()?.state==="active") stopDriverSimulation();
+    if (currentDriverSimulation()) stopDriverSimulation();
     stopDrivingMode();
     clearCityRadar();
     $("city").classList.remove("on");
