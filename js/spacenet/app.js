@@ -1,5 +1,5 @@
 /*
- * SpaceNet 4494
+ * SpaceNet 4497
  *
  * Astranov Script is the project's name for this stack:
  * - JavaScript for the SpaceNet browser app and Node.js API handlers.
@@ -11,7 +11,7 @@
  */
 (function () {
   "use strict";
-  var VER = "4494";
+  var VER = "4497";
   var INTRO_MS = 13000;
   var LAND = [], BORDERS = [];
   function unpackLines(pack) {
@@ -3573,13 +3573,81 @@
     if (checkoutAccount()) workspace.supportDesk();
     else openSupportRequest();
   }
+  var ownerSupport=null;
+  function ownerSupportAccount() {
+    return isRoleOwner() ? checkoutAccount() : "";
+  }
+  function ownerSupportUnread() {
+    return ownerSupport && ownerSupport.account===ownerSupportAccount() ? ownerSupport.unread : [];
+  }
+  function openOwnerSupportAlert(id) {
+    var unread=ownerSupportUnread(), row=id ? unread.find(item=>item.id===id) : unread[0];
+    if (!row) return;
+    ownerSupport.shown.add(row.id);
+    showDrawerPlacement("Support request",
+      '<article id="sn-owner-support-alert" data-case="'+escHtml(row.id)+'"><h3>'+escHtml(row.subject)+'</h3>'+
+      '<p class="note">'+escHtml(transactionDate(row.created_at))+(row.requester?"":" · Guest")+'</p>'+
+      '<p class="break">'+escHtml(row.body)+'</p>'+
+      '<button type="button" class="sheet-go primary" data-act="owner-support-read" data-id="'+escHtml(row.id)+'">Mark read</button>'+
+      '<button type="button" class="sheet-go" data-act="owner-support-queue">Open support queue</button>'+
+      (unread.length>1 ? '<p class="note">'+(unread.length-1)+' more unread</p>' : '')+'</article>',true);
+  }
+  function markOwnerSupportRead(id) {
+    var state=ownerSupport;
+    if (!state || !ownerSupportUnread().some(row=>row.id===id)) return;
+    var read=recoveryRead("owner-support-read",state.account);
+    if (Array.isArray(read)) read.forEach(item=>state.read.add(item));
+    state.read.add(id);
+    recoveryWrite("owner-support-read",state.account,Array.from(state.read).slice(-180));
+    state.unread=state.unread.filter(row=>row.id!==id);
+    paintSystemNotice();
+    if ($("sn-owner-support-alert")?.dataset.case===id) {
+      if (state.unread.length) openOwnerSupportAlert();
+      else dismissDrawerPlacement();
+    }
+  }
+  async function refreshOwnerSupport() {
+    var account=ownerSupportAccount();
+    if (ownerSupport && ownerSupport.account!==account) {
+      ownerSupport=null;
+      if ($("sn-owner-support-alert") || $("map-support-results")) dismissDrawerPlacement();
+      paintSystemNotice();
+    }
+    if (!account || document.hidden || !navigator.onLine) return;
+    if (ownerSupport?.account!==account) {
+      ownerSupport={account,unread:[],shown:new Set(),read:new Set(),pending:false,retryAt:0};
+    }
+    var state=ownerSupport;
+    if (state.pending || Date.now()<state.retryAt) return;
+    state.pending=true;
+    try {
+      var data=await listingAction({kind:"map-support-list"});
+      if (ownerSupport!==state || ownerSupportAccount()!==account) return;
+      if (!data?.ok || !data.staff || !Array.isArray(data.cases)) {
+        state.retryAt=Date.now()+10000;
+        return;
+      }
+      var read=recoveryRead("owner-support-read",account);
+      if (Array.isArray(read)) read.forEach(id=>state.read.add(id));
+      state.unread=data.cases.filter(row=>row.state!=="closed" && !state.read.has(row.id));
+      paintSystemNotice();
+      var next=state.unread.find(row=>!state.shown.has(row.id));
+      if (next && !document.hidden &&
+          !drawerPlacement && !drawerProfile && !drawerHome && !drawerNews && !drawerAI && !radarExpanded &&
+          !pendingOffer && !pickingDestination && !drawerPointPicker && !deliveryAttention.length &&
+          !$("sn-sheet").classList.contains("on") && $("sn-map-call").hidden && $("sn-resource-dialog").hidden &&
+          !document.activeElement?.matches("input,textarea,select,[contenteditable]")) {
+        openOwnerSupportAlert(next.id);
+      }
+    } finally { state.pending=false; }
+  }
   function openSupportRequest(message, subject, fromVoice) {
     showDrawerPlacement("Request support",
       '<form id="sn-support-request">' +
       '<label>Subject<input class="field" name="subject" minlength="5" maxlength="100" required></label>' +
       '<label>What happened?<textarea class="field" name="message" minlength="10" maxlength="1000" required></textarea></label>' +
       '<button class="sheet-go primary">Send support request</button>' +
-      '<p role="status" class="note">Your request goes to the SpaceNet support desk.</p></form>',true);
+      '<p role="status" class="note">Your request goes to the SpaceNet owner.</p></form>',true);
     var form=$("sn-support-request");
     form.elements.subject.value=subject || "SpaceNet support";
     form.elements.message.value=(message || "").slice(0,1000);
@@ -3616,6 +3684,7 @@
           fitPendingDrawer(form.closest(".drawer-placement"));
         }
         speakIfVoice(confirmation,fromVoice);
+        refreshOwnerSupport();
       } catch (error) {
         receipt.textContent=error.message || "Could not send the request. Try again.";
         send.disabled=false;
@@ -3654,8 +3723,8 @@
     if (/^\/?(?:my business|claim my business)[?.!]*$/i.test(command)) { openClaimMatches(true); return true; }
     if (/^\/?(?:scan nearby|scan nearby shops)[?.!]*$/i.test(command)) { scanNearbyShops(); return true; }
     var match=command.match(/^\/?(support(?: request)?|(?:send|file) (?:a )?support request|report (?:a )?(?:bug|problem))(?=$|[ :.,!?])[\s:.,!?]*(.*)$/is);
-    if (!match) return false;
-    openSupportRequest(match[2],"SpaceNet support",fromVoice);
+    if (!match && !$("map-support-results") && !$("sn-support-request")) return false;
+    openSupportRequest(match ? match[2] : command,"SpaceNet support",fromVoice);
     return true;
   }
   function haversineKm(a, b) {
@@ -6262,13 +6331,17 @@
   function paintSystemNotice() {
     var notice=$("sn-system-notice"), wasHidden=notice.hidden;
     var matches=claimAccount===checkoutAccount() && claimMatches.length;
-    var label=!navigator.onLine ? "Offline. Pending work will resume after reconnecting."
+    var support=ownerSupportUnread().length;
+    var label=support ? "Support · "+support+(support===1?" unread request":" unread requests")
+      : !navigator.onLine ? "Offline. Pending work will resume after reconnecting."
       : layoutIssue ? layoutIssue+" Open System status."
       : matches && !relevantActiveOrder() && !pendingOffer ? "Review possible matches for your business." : "";
+    var newSupport=support && notice.textContent!==label;
     notice.hidden=!label;
     notice.textContent=label;
-    notice.dataset.act=label && matches && navigator.onLine && !layoutIssue ? "claim-matches" : "system-status";
-    if (label && wasHidden && drawerH<=120 && !pickingDestination) fitPendingDrawer();
+    notice.dataset.act=support ? "owner-support-alert" :
+      label && matches && navigator.onLine && !layoutIssue ? "claim-matches" : "system-status";
+    if (label && (wasHidden || newSupport) && drawerH<=120 && !pickingDestination) fitPendingDrawer();
   }
   async function findClaimMatches(force) {
     var account=checkoutAccount(), token=authToken();
@@ -8413,6 +8486,12 @@
         closeSheet();
       }
       if (act === "request-support") openSupportRequest();
+      if (act === "owner-support-alert") openOwnerSupportAlert();
+      if (act === "owner-support-read") {
+        markOwnerSupportRead(id);
+        if (t.isConnected && !ownerSupportUnread().some(row=>row.id===id)) t.remove();
+      }
+      if (act === "owner-support-queue" && ownerSupportAccount()) workspace.supportDesk();
       if (act === "system-status") systemStatus();
       if (act === "repair-layout") { repairLayout(); systemStatus(); }
       if (act === "retry-delivery") retryDeliveryConnection();
@@ -8821,6 +8900,7 @@
       if (!root?.isConnected || me !== account()) return;
       if (!reply?.ok) { root.textContent = "Support is unavailable. Try again."; return; }
       root.supportCases=roles?.owner===true ? reply.cases : [];
+      var unread=new Set(ownerSupportUnread().map(row=>row.id));
       root.innerHTML = '<button class="sheet-go primary" data-act="request-support">Request support</button>' +
         (roles?.owner===true ? button("System status","support-status") : "") +
         '<h3>' + (reply.staff ? "Support queue" : "Your support requests") + '</h3>' +
@@ -8828,6 +8908,7 @@
           var peer = row.requester === me ? row.agent : row.requester;
           return '<article class="profile-entry"><b>' + escape(row.subject) + '</b><p>' + escape(row.body) +
             '</p><p class="note">' + escape(row.state + " · " + formatDate(row.created_at) + (row.requester ? "" : " · Guest")) + '</p>' +
+            (unread.has(row.id) ? '<button type="button" class="sheet-go" data-act="owner-support-read" data-id="'+escape(row.id)+'">Mark read</button>' : "") +
             (reply.staff && row.state === "open" && row.requester && row.requester !== me ? button("Accept request","support-claim",row.id) : "") +
             (row.agent && peer && (row.requester === me || row.agent === me) ?
               button("Open request","support-peer",JSON.stringify({peer,label:row.subject})) : "") +
@@ -9426,7 +9507,7 @@
     setInterval(function () {if (!document.hidden) syncRadarHud();},1000);
     setInterval(refreshFleetMap,7000);
     setInterval(refreshPublicOffers,20000);
-    setInterval(refreshDispatch,2000);
+    setInterval(function(){refreshDispatch();refreshOwnerSupport();},2000);
     loadLand();
     loadBorders();
     canvas = $("g");
@@ -9471,7 +9552,7 @@
     finishPayPalReturn();
     refreshStartupShell();
     findClaimMatches(false);
-    window.__SN_4494 = true;
+    window.__SN_4497 = true;
     window.SN = {
       talk: talk, say: say, cam: cam,
       getMap: function () { return map; },
@@ -9501,6 +9582,7 @@
       refreshFleetMap(true);
       nextDispatchPoll=0;
       refreshDispatch();
+      refreshOwnerSupport();
       if (drawerProfile?.actor.self) openOwnProfile();
       else if (drawerProfile) {loadProfileOrders(drawerProfile.actor, false, 0);fetchOwnerProfile(drawerProfile.actor);}
       if (cityOn) paintActorsOnMap();
@@ -9515,7 +9597,9 @@
     setInterval(function(){vendorInbox(undefined,true);},15000);
     window.addEventListener("online",function(){
       flushTransactions();dispatchRecoveryAt=0;transitionRecoveryAt=0;vendorOrderRetry=0;nextDispatchPoll=0;refreshDispatch();finishPayPalReturn();
+      refreshOwnerSupport();
     });
+    document.addEventListener("visibilitychange",refreshOwnerSupport);
     window.addEventListener("pagehide",saveCheckoutDraft);
     document.addEventListener("input",event=>{if (event.target.id==="sn-order-comment") saveCheckoutDraft();});
     window.addEventListener("spacenet:signed-out", function () {
@@ -9540,6 +9624,7 @@
       recoveredAccount="";
       recoveredCheckout=null;
       claimAccount="";claimMatches=[];claimRevision++;
+      ownerSupport=null;
       paintSystemNotice();
       paintPower();
       trackedOrders=[];trackingAccount="";dispatchMessage="";dispatchConnectionFailed=false;dispatchView="";
