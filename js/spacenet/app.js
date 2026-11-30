@@ -3571,7 +3571,7 @@
         }
         var headers={"Content-Type":"application/json"}, token=authToken();
         if (token) headers.Authorization="Bearer "+token;
-        var response=await fetch("/api/support/open",{
+        var response=await fetch("/api/support",{
           method:"POST",headers:headers,body:JSON.stringify({...entry,request_id:requestId})
         });
         var reply=await response.json();
@@ -4870,7 +4870,7 @@
     if (JSON.stringify(saved)!==JSON.stringify(next)) recoveryWrite("delivery-attention",account,Object.keys(next).length ? next : null);
   }
   function trackingText(row) {
-    var states={waiting:"Looking for a driver",offered:"Offer sent to a driver",accepted:"Driver accepted",paid:"Driver assigned · checkout confirmed",done:"Delivery completed",pickup:"No driver accepted. Choose pickup or try again.",collected_order:"Vendor pickup confirmed",payment_failed:"Payment failed"};
+    var states={waiting:"Looking for a driver",offered:"Offer sent to a driver",accepted:"Driver accepted",paid:"Driver assigned · checkout confirmed",done:"Delivery completed",pickup:"No driver is assigned. Choose pickup or try again.",collected_order:"Vendor pickup confirmed",payment_failed:"Payment failed"};
     var text=states[row.state] || row.state;
     if(row.state==="paid") {
       var minutes=Math.ceil(VENDOR_PREP_MIN-(Date.now()-Date.parse(row.created))/60000);
