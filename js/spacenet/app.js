@@ -5081,6 +5081,7 @@
     return '<button class="sheet-go primary" data-act="delivery-settle" data-id="'+escHtml(row.id)+'" data-cents="'+quote.fee_cents+'">Confirm '+testCoinText(quote.total_cents)+' total</button>';
   }
   function trackedDeliveryBrief(row) {
+    if (row.mine && ["waiting","pickup"].includes(row.state)) return "";
     return (Number.isFinite(row.fee_cents) ? '<p>Delivery price <b>'+testCoinText(row.fee_cents)+'</b></p>' : "")+deliveryBrief(row);
   }
   var inspectedOrder = null, driverAssignment = null, quoteAttempts = new Map();
