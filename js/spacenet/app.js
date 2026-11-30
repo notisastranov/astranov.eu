@@ -1,5 +1,5 @@
 /*
- * SpaceNet 4493
+ * SpaceNet 4494
  *
  * Astranov Script is the project's name for this stack:
  * - JavaScript for the SpaceNet browser app and Node.js API handlers.
@@ -11,7 +11,7 @@
  */
 (function () {
   "use strict";
-  var VER = "4493";
+  var VER = "4494";
   var INTRO_MS = 13000;
   var LAND = [], BORDERS = [];
   function unpackLines(pack) {
@@ -39,9 +39,13 @@
         pen = true;
       });
     });
-    ctx.strokeStyle = "rgba(126,233,255,.78)";
+    ctx.save();
+    ctx.strokeStyle = "rgba(105,177,255,.87)";
+    ctx.shadowColor = "#307aff";
+    ctx.shadowBlur = 3;
     ctx.lineWidth = 1.15;
     ctx.stroke();
+    ctx.restore();
   }
   function unpackLand(pack) {
     var parts = String(pack || "").split(";");
@@ -210,6 +214,12 @@
   function walletMoney(cents) {
     return (cents/100).toLocaleString(undefined,{maximumFractionDigits:2});
   }
+  function walletBadge(cents) {
+    for (var [unit,suffix] of [[100000000,"M"],[100000,"K"]]) {
+      if (Math.abs(cents)>=unit && cents%unit===0) return String(cents/unit)+suffix;
+    }
+    return walletMoney(cents);
+  }
   function walletValue(account) {
     return account && walletReadAccount===account ? walletReadCents : null;
   }
@@ -356,8 +366,8 @@
     var balance=walletValue(checkoutAccount());
     var low=balance!==null && balance<lowWalletCents;
     btn.classList.toggle("wallet-low",low);
-    tgt.textContent=balance===null ? "Wallet" : walletMoney(balance)+" AV€";
-    btn.setAttribute("aria-label",tgt.textContent+(low?" · Add money":""));
+    tgt.textContent=balance===null ? "Wallet" : walletBadge(balance)+" AV€";
+    btn.setAttribute("aria-label",(balance===null ? "Wallet" : walletMoney(balance)+" AV€")+(low?" · Add money":""));
   }
   function signed() {
     try {
@@ -620,14 +630,16 @@
     var radar = globeRadar;
     ctx.save();
     if (radar.target) {
-      ctx.shadowColor = "#7dff9a";
+      ctx.shadowColor = "#3c87ff";
       ctx.shadowBlur = 13;
-      traceRadarMeridian(radar.longitude, "rgba(143,255,183,.96)", 2.4);
+      traceRadarMeridian(radar.longitude, "rgba(127,194,255,.98)", 2.4);
     } else {
+      ctx.shadowColor = "#307aff";
+      ctx.shadowBlur = 5;
       for (var trail = 3; trail > 0; trail--) {
-        traceRadarMeridian(radar.longitude - trail * 3, "rgba(120,230,255," + (.15 - trail * .035) + ")", 3);
+        traceRadarMeridian(radar.longitude - trail * 3, "rgba(83,158,255," + (.15 - trail * .035) + ")", 3);
       }
-      traceRadarMeridian(radar.longitude, "rgba(120,230,255,.87)", 1.6);
+      traceRadarMeridian(radar.longitude, "rgba(105,177,255,.92)", 1.6);
     }
     ctx.restore();
   }
@@ -658,14 +670,14 @@
     var point = project(target.lat, target.lng, cam);
     if (!point) return;
     ctx.save();
-    ctx.shadowColor = "#7dff9a";
+    ctx.shadowColor = "#3c87ff";
     ctx.shadowBlur = 12;
-    ctx.strokeStyle = "#aaffc1";
+    ctx.strokeStyle = "#84c5ff";
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.arc(point.x, point.y, 11, 0, Math.PI * 2);
     ctx.stroke();
-    ctx.fillStyle = "#d6ffe1";
+    ctx.fillStyle = "#d9efff";
     ctx.beginPath();
     ctx.arc(point.x, point.y, 4, 0, Math.PI * 2);
     ctx.fill();
@@ -960,9 +972,9 @@
     if (!target.country) return;
     var pulse = reduceRadarMotion.matches ? 1 : .6 + .4 * Math.sin((now - globeRadar.until + radarHoldMs) * .009);
     ctx.save();
-    ctx.shadowColor = "#7dff9a";
+    ctx.shadowColor = "#3c87ff";
     ctx.shadowBlur = 5 + pulse * 10;
-    ctx.strokeStyle = "#9effb8";
+    ctx.strokeStyle = "#84c5ff";
     ctx.globalAlpha = Math.max(.35, pulse);
     ctx.lineWidth = 1.5 + pulse * 1.3;
     var yaw = cam.yaw + earthSpin(), cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch);
@@ -9459,7 +9471,7 @@
     finishPayPalReturn();
     refreshStartupShell();
     findClaimMatches(false);
-    window.__SN_4493 = true;
+    window.__SN_4494 = true;
     window.SN = {
       talk: talk, say: say, cam: cam,
       getMap: function () { return map; },
