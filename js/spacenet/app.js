@@ -1,5 +1,5 @@
 /*
- * SpaceNet 4494
+ * SpaceNet 4496
  *
  * Astranov Script is the project's name for this stack:
  * - JavaScript for the SpaceNet browser app and Node.js API handlers.
@@ -11,7 +11,7 @@
  */
 (function () {
   "use strict";
-  var VER = "4494";
+  var VER = "4496";
   var INTRO_MS = 13000;
   var LAND = [], BORDERS = [];
   function unpackLines(pack) {
@@ -1610,9 +1610,13 @@
     btn.onclick=function () { requestGpsView(gpsDriving ? "driving" : "nearby"); };
   }
   var gpsDriving=false, gpsFollowing=false, gpsModeWatch=null, gpsModeRevision=0;
+  var gpsAutomaticDriving=false, driveSample=null, driveTransition=null;
   var gpsPanelNotice="", gpsTelemetry=null, gpsAccuracyCircle=null, regionalYouMark=null;
   var gpsShowAccuracy=true;
-  try {gpsShowAccuracy=localStorage.getItem("sn:gps-accuracy")!=="0";} catch {}
+  try {
+    gpsShowAccuracy=localStorage.getItem("sn:gps-accuracy")!=="0";
+    gpsAutomaticDriving=localStorage.getItem("sn:gps-auto-driving")==="1";
+  } catch {}
   function openGpsDrawer() {
     showDrawerPlacement("GPS and map views",'<div id="sn-gps-controls"><p class="note" id="sn-gps-status" role="status"></p>'+
       '<div class="gps-view-grid">'+[
@@ -1623,19 +1627,24 @@
       '</div><div class="gps-location-tools"><button type="button" class="sheet-go" data-act="gps-recenter">Recenter on me</button>'+
       '<button type="button" class="sheet-go" data-act="gps-nearby">Scan nearby</button>'+
       '<button type="button" class="sheet-go" data-act="gps-follow" hidden>Pause following</button>'+
-      '<label><input type="checkbox" id="sn-gps-accuracy"'+(gpsShowAccuracy?" checked":"")+'> Show GPS accuracy</label></div></div>');
+      '<label><input type="checkbox" id="sn-gps-accuracy"'+(gpsShowAccuracy?" checked":"")+'> Show GPS accuracy</label>'+
+      '<label><input type="checkbox" id="sn-gps-auto-drive"> Switch automatically with driving speed</label></div>'+
+      driverPinControls()+'</div>');
     if (!deliveryAttention.length) setDrawerHeight(Math.min(offerDrawerH(),Math.max(286,Math.round(innerHeight*.43))));
     $("sn-gps-accuracy").onchange=function () {
       gpsShowAccuracy=this.checked;
       try {localStorage.setItem("sn:gps-accuracy",gpsShowAccuracy?"1":"0");} catch {}
       paintCurrentLocation();
     };
+    $("sn-gps-auto-drive").onchange=function () { setAutomaticDriving(this.checked); };
     paintGpsDrawer();
+    paintDriverPinControls();
   }
   function paintGpsDrawer() {
     $("gps").classList.toggle("armed",gpsDriving);
     var panel=$("sn-gps-controls");
     if (!panel) return;
+    $("sn-gps-auto-drive").checked=gpsAutomaticDriving;
     var active=globalViewActive()?"global":regionLevel==="National"?"national":cityOn?(gpsDriving?"driving":"drone"):"";
     panel.querySelectorAll("[data-act=gps-view]").forEach(function (button) {
       button.setAttribute("aria-pressed",String(button.dataset.id===active));
@@ -1687,7 +1696,46 @@
   function startDrivingMode() {
     gpsDriving=true;
     gpsFollowing=true;
-    if (gpsModeWatch!==null) return;
+    watchDrivingLocation();
+  }
+  function setAutomaticDriving(enabled) {
+    gpsAutomaticDriving=enabled;
+    driveSample=driveTransition=null;
+    try {localStorage.setItem("sn:gps-auto-driving",enabled?"1":"0");} catch {}
+    if (enabled) {
+      if (cityOn) watchDrivingLocation();
+      else requestGpsView("nearby");
+    } else if (!gpsDriving) stopDrivingMode();
+    paintGpsDrawer();
+  }
+  function measureDriving(point,reportedSpeed,time) {
+    if (!Number.isFinite(point.accuracy) || point.accuracy>50) {
+      driveSample=driveTransition=null;
+      return false;
+    }
+    var previous=driveSample;
+    driveSample={...point,time};
+    var speed=reportedSpeed, seconds=previous ? (time-previous.time)/1000 : 0;
+    if (!Number.isFinite(speed) || speed<0) {
+      if (seconds<1 || seconds>30) {driveTransition=null;return false;}
+      var metres=haversineKm(previous,point)*1000;
+      speed=metres>Math.max(8,Math.hypot(previous.accuracy,point.accuracy)) ? metres/seconds : 0;
+    }
+    if (gpsDriving ? speed>1 : speed<3.3) { driveTransition=null; return false; }
+    if (driveTransition===null || time<driveTransition || (previous && seconds>30)) {
+      driveTransition=time;
+      return false;
+    }
+    if (time-driveTransition<(gpsDriving?8000:1500)) return false;
+    driveTransition=null;
+    gpsDriving=!gpsDriving;
+    gpsFollowing=gpsDriving;
+    routeFreeZoom=true;
+    centerStreetMap(point,gpsDriving?18:16,true);
+    return true;
+  }
+  function watchDrivingLocation() {
+    if (gpsModeWatch!==null || !cityOn) return;
     var revision=++gpsModeRevision;
     try {
       gpsModeWatch=navigator.geolocation.watchPosition(function (fix) {
@@ -1698,7 +1746,9 @@
         window.__SN_HERE=point;
         gpsPanelNotice="";
         paintCurrentLocation();
-        if (gpsFollowing) centerStreetMap(point,18);
+        var sim=currentDriverSimulation();
+        var transitioned=gpsAutomaticDriving && !sim && measureDriving(point,fix.coords.speed,fix.timestamp || Date.now());
+        if (gpsFollowing && !sim && !transitioned) centerStreetMap(point,18);
         paintGpsDrawer();
       },function (error) {
         if (revision!==gpsModeRevision) return;
@@ -1718,6 +1768,7 @@
     gpsDriving=false;
     gpsFollowing=false;
     gpsTelemetry=null;
+    driveSample=driveTransition=null;
     paintGpsDrawer();
   }
   function setGpsFollowing(follow) {
@@ -1727,7 +1778,11 @@
     paintGpsDrawer();
   }
   async function changeGpsMapView(mode) {
-    if (mode==="drone" || mode==="driving") {requestGpsView(mode);return;}
+    if (mode==="drone" || mode==="driving") {
+      if (gpsAutomaticDriving) setAutomaticDriving(false);
+      requestGpsView(mode);
+      return;
+    }
     var point=here || (cityOn && map ? map.getCenter() : regionLevel ? regionMap.getCenter() : pointUnder());
     if (!point) return;
     var revision=++gpsSeq, panel=$("sn-gps-controls"), country;
@@ -1945,6 +2000,7 @@
       map.on("click", function (e) {
         if (pickingDestination) { nameDestination(e.latlng); return; }
         if (chooseWorkspacePoint(e.latlng)) return;
+        if (moveDriverSimulation(e.latlng)) return;
         resetMapDrawer();
         setDrawerHeight(collapsedDrawerH());
       });
@@ -1996,6 +2052,7 @@
       map.setView([pt.lat, pt.lng], Math.max(14, map.getZoom() || 16));
     }
     paintCurrentLocation();
+    if (gpsAutomaticDriving) watchDrivingLocation();
     paintShopsOnMap();
     paintActorsOnMap();
     paintOrderMapPins();
@@ -2005,34 +2062,235 @@
     paintViewBtn();
     setTimeout(function () { if (map) map.invalidateSize(); paintCityRadar(); }, 80);
   }
-  function mapLocationPin(layer, click) {
-    return L.marker([here.lat,here.lng],{
+  var driverVehicles={motorbike:["Motorbike","🏍️"],car:["Car","🚗"],scooter:["Electric scooter","🛴"]};
+  var driverSimulation=null, simulationLocked=false, staticYouMark=null, simulationNotice="";
+  function activeDeliveryDriver() {
+    return !!(checkoutAccount() && window.SNAuth?.activeRoles().driver);
+  }
+  function canSimulateDriver() {
+    var roles=window.SNAuth?.activeRoles();
+    return activeDeliveryDriver() && (isRoleOwner() || roles?.owner || roles?.admin);
+  }
+  function ownDriverVehicle() {
+    var vehicle=recoveryRead("driver-vehicle",checkoutAccount());
+    return Object.hasOwn(driverVehicles,vehicle) ? vehicle : "";
+  }
+  function currentDriverSimulation() {
+    return driverSimulation?.account===checkoutAccount() ? driverSimulation : null;
+  }
+  function ownDriverOrder() {
+    var me=checkoutAccount();
+    if (!me || trackingAccount!==me) return null;
+    return trackedOrders.find(row=>row.id===orderRouteId && row.driver_account===me && activeDelivery(row)) ||
+      trackedOrders.find(row=>row.driver_account===me && ["accepted","paid"].includes(row.state));
+  }
+  function driverPinControls() {
+    if (!activeDeliveryDriver() && !simulationLocked) return "";
+    var order=ownDriverOrder();
+    return '<section class="profile-section driver-pin-controls"><label>Delivery vehicle<select class="field" id="sn-driver-vehicle">'+
+      '<option value="">Choose a vehicle</option>'+Object.entries(driverVehicles).map(([id,[label,emoji]])=>
+        '<option value="'+id+'"'+(id===ownDriverVehicle()?" selected":"")+'>'+emoji+" "+label+'</option>').join("")+'</select></label>'+
+      (canSimulateDriver() || simulationLocked ? '<button type="button" class="sheet-go" id="sn-driver-simulate" data-act="driver-simulate"></button>'+
+        '<button type="button" class="sheet-go" id="sn-driver-both-pins" data-act="driver-both-pins" hidden>Show both pins</button>'+
+        '<p class="note" role="status" id="sn-driver-simulation-status"></p>' : "")+
+      (order ? '<button type="button" class="sheet-go" data-act="track-order" data-id="'+escHtml(order.id)+'">Open delivery order</button>' : "")+
+      "</section>";
+  }
+  function openDriverPin() {
+    showDrawerPlacement("Your driver pin",driverPinControls(),true);
+    paintDriverPinControls();
+  }
+  function paintDriverPinControls() {
+    var button=$("sn-driver-simulate"), sim=currentDriverSimulation();
+    if (!button) return;
+    var stopping=sim?.state==="stopping";
+    var title=stopping ? "Stopping simulation…" : sim?.state==="starting" ? "Starting simulation…"
+      : sim?.state==="positioning" ? "Cancel simulation setup"
+      : sim || simulationLocked ? "Stop simulation" : "Simulate my driver movement";
+    if (button.textContent!==title) button.textContent=title;
+    button.disabled=stopping || sim?.state==="starting";
+    button.setAttribute("aria-pressed",String(!!sim || simulationLocked));
+    $("sn-driver-both-pins").hidden=!(sim && recentGpsFix);
+    var status=$("sn-driver-simulation-status"), text=simulationNotice;
+    if (sim?.state==="positioning") {
+      text="Drag the pin or tap the map to choose the first shared position.";
+    } else if (sim?.state==="active") {
+      var order=ownDriverOrder(), stop=order?.picked_up_at ? order.drop : order?.vendor;
+      var near=stop && haversineKm(sim,stop)<=.08;
+      text="Drag the Real-time location pin or tap the street map. Static location is visible only to you."+
+        (near ? (order.picked_up_at ? " Near delivery in simulation." : " Near pickup in simulation.") : "")+
+        (!recentGpsFix ? " Waiting for GPS to show Static location." : "")+(simulationNotice ? " "+simulationNotice : "");
+    } else if (!sim && simulationLocked) {
+      text=simulationNotice || "A shared simulation is hiding live GPS. Stop it here to resume sharing.";
+    }
+    if (status.textContent!==text) status.textContent=text;
+  }
+  function setDriverVehicle(vehicle) {
+    if (!activeDeliveryDriver()) return;
+    recoveryWrite("driver-vehicle",checkoutAccount(),Object.hasOwn(driverVehicles,vehicle)?vehicle:null);
+    paintCurrentLocation();
+  }
+  function toggleDriverSimulation() {
+    var sim=currentDriverSimulation(), account=checkoutAccount();
+    if (sim || simulationLocked) { stopDriverSimulation(); return; }
+    if (!canSimulateDriver()) return;
+    if (!offersArmed()) { simulationNotice="Turn on Power to share the simulated driver pin."; paintDriverPinControls(); return; }
+    var point=driverPosition() || here || ownDriverOrder()?.vendor || (cityOn && map?.getCenter());
+    if (!point) { simulationNotice="Open a street map or get a GPS fix first."; paintDriverPinControls(); return; }
+    driverSimulation={account,session:crypto.randomUUID(),lat:point.lat,lng:point.lng,state:"positioning"};
+    simulationNotice="";
+    setGpsFollowing(false);
+    ensureDriverGps();
+    if (!cityOn) openCity(point);
+    paintCurrentLocation();
+    paintDriverPinControls();
+  }
+  async function startDriverSimulation(sim) {
+    sim.state="starting";
+    paintDriverPinControls();
+    var result=await dispatchRequest("simulation_start",{session:sim.session,lat:sim.lat,lng:sim.lng});
+    if (currentDriverSimulation()!==sim || sim.state!=="starting") return;
+    if (!result.ok) {
+      if (result.error!=="simulation_elsewhere") await dispatchRequest("simulation_stop",{session:sim.session});
+      if (driverSimulation!==sim) return;
+      driverSimulation=null;
+      simulationLocked=result.error==="simulation_elsewhere";
+      simulationNotice=simulationLocked ? "Simulation is active on another device."
+        : "Could not start the shared simulation. Try again.";
+      paintDriverPinControls();
+      return;
+    }
+    sim.state="active";
+    simulationLocked=true;
+    paintCurrentLocation();
+    paintDriverPinControls();
+    nextDispatchPoll=0;
+    refreshDispatch();
+  }
+  async function stopDriverSimulation() {
+    var sim=currentDriverSimulation(), account=checkoutAccount();
+    if (!account || (!sim && !simulationLocked) || sim?.state==="stopping") return;
+    if (sim?.state!=="positioning") {
+      if (sim) sim.state="stopping";
+      paintDriverPinControls();
+      var result=await dispatchRequest("simulation_stop",sim ? {session:sim.session} : {});
+      if (checkoutAccount()!==account || currentDriverSimulation()!==sim) return;
+      if (!result.ok) {
+        if (sim) sim.state="active";
+        simulationNotice="Could not stop sharing the test pin. Try again.";
+        paintDriverPinControls();
+        return;
+      }
+    }
+    driverSimulation=null;
+    simulationLocked=false;
+    simulationNotice="Simulation stopped.";
+    if (cityOn && !routeLayer && sim?.minimumZoom!==undefined) {
+      fittingRoute=true;
+      try { map.setMinZoom(sim.minimumZoom); } finally { fittingRoute=false; }
+    }
+    paintCurrentLocation();
+    paintDriverPinControls();
+    nextDispatchPoll=0;
+    refreshDispatch();
+  }
+  function moveDriverSimulation(point) {
+    var sim=currentDriverSimulation();
+    if (!sim || !["positioning","active"].includes(sim.state) || !canSimulateDriver() ||
+        ![point.lat,point.lng].every(Number.isFinite) || Math.abs(point.lat)>90) return false;
+    sim.lat=point.lat;
+    sim.lng=((point.lng+180)%360+360)%360-180;
+    paintCurrentLocation();
+    paintDriverPinControls();
+    if (sim.state==="positioning") {startDriverSimulation(sim);return true;}
+    nextDispatchPoll=0;
+    refreshDispatch();
+    return true;
+  }
+  function showBothDriverPins() {
+    var sim=currentDriverSimulation();
+    if (!cityOn || !sim || !recentGpsFix) return;
+    var bounds=L.latLngBounds([sim,recentGpsFix]);
+    if (routeLayer) bounds.extend(routeLayer.getBounds());
+    sim.minimumZoom ??= map.getMinZoom();
+    fittingRoute=true;
+    try {
+      map.setMinZoom(2);
+      map.fitBounds(bounds,{paddingTopLeft:[22,62],paddingBottomRight:[22,drawerH+16],maxZoom:17,animate:false});
+    } finally { fittingRoute=false; }
+  }
+  function mapLocationPin(layer, point, click) {
+    var marker=L.marker([point.lat,point.lng],{
       icon:L.divIcon({className:"sn-self-pin",html:"<span></span>",iconSize:[20,20],iconAnchor:[10,10]}),
       title:"Your location",alt:"Your location",zIndexOffset:440,bubblingMouseEvents:false
-    }).addTo(layer).on("click",click);
+    }).addTo(layer);
+    if (click) marker.on("click",click);
+    return marker;
+  }
+  function paintSelfPin(marker,variant,label) {
+    if (marker.__snVariant===variant && marker.options.title===label) return;
+    marker.__snVariant=variant;
+    marker.options.title=marker.options.alt=label;
+    var vehicle=driverVehicles[variant], size=vehicle ? 26 : 20, close=variant==="static-near";
+    marker.setIcon(L.divIcon({className:"sn-self-pin"+(vehicle?" sn-driver-vehicle":variant.startsWith("static")?" sn-static-pin":""),
+      html:vehicle ? vehicle[1] : "<span></span>",iconSize:[size,size],iconAnchor:[size/2+(close?24:0),size/2]}));
+    marker.getElement()?.setAttribute("title",label);
+    marker.getElement()?.setAttribute("aria-label",label);
   }
   function paintCurrentLocation() {
-    if (!here || !Number.isFinite(here.lat) || !Number.isFinite(here.lng)) return;
-    var point=[here.lat,here.lng];
-    if (regionLevel && regionMap) {
-      if (!regionalYouMark) regionalYouMark=mapLocationPin(regionMap,openGpsDrawer);
-      else if (!regionalYouMark.getLatLng().equals(point)) regionalYouMark.setLatLng(point);
+    var sim=currentDriverSimulation(), driver=activeDeliveryDriver(), vehicle=driver ? ownDriverVehicle() : "";
+    var remoteSimulation=simulationLocked && !sim;
+    var privateGps=!!sim || remoteSimulation;
+    var location=remoteSimulation ? null : sim || (driver ? driverPosition() || here : here);
+    if (regionLevel && regionMap && location) {
+      if (!regionalYouMark) regionalYouMark=mapLocationPin(regionMap,location,openGpsDrawer);
+      else if (!regionalYouMark.getLatLng().equals(location)) regionalYouMark.setLatLng(location);
+      paintSelfPin(regionalYouMark,vehicle,driver ? "Real-time location" : "Your location");
     }
     if (!cityOn || !map) return;
-    if (!youMark) youMark=mapLocationPin(map,function (e) {
-      if (chooseWorkspacePoint(e.latlng)) return;
-      if (pickingDestination) {nameDestination(e.latlng);return;}
-      var delivery=trackingAccount===checkoutAccount() && trackedOrders.find(row=>["paid","accepted"].includes(row.state));
-      if (delivery) openTrackedOrder(delivery.id);
-      else if (!openOwnProfile() && window.SNAuth) SNAuth.open();
-    });
-    else if (!youMark.getLatLng().equals(point)) youMark.setLatLng(point);
-    if (gpsShowAccuracy && Number.isFinite(here.accuracy) && here.accuracy>0) {
+    if (!location && youMark) {youMark.remove();youMark=null;}
+    if (location && !youMark) {
+      youMark=mapLocationPin(map,location,function (e) {
+        if (chooseWorkspacePoint(e.latlng)) return;
+        if (pickingDestination) {nameDestination(e.latlng);return;}
+        if (activeDeliveryDriver()) {openDriverPin();return;}
+        var delivery=trackingAccount===checkoutAccount() && trackedOrders.find(row=>["paid","accepted"].includes(row.state));
+        if (delivery) openTrackedOrder(delivery.id);
+        else if (!openOwnProfile() && window.SNAuth) SNAuth.open();
+      }).on("dragstart",e=>{e.target.__snDragging=true;}).on("dragend",e=>{
+        e.target.__snDragging=false;
+        if (!moveDriverSimulation(e.target.getLatLng())) paintCurrentLocation();
+      });
+    }
+    if (location && youMark) {
+      var label=driver ? "Real-time location" : "Your location";
+      paintSelfPin(youMark,vehicle,label);
+      if (sim) {
+        var message=sim.state==="positioning" ? "Choose a test position" : "Real-time location · Simulation";
+        if (!youMark.getTooltip()) youMark.bindTooltip(message,{direction:"top",permanent:true});
+        else if (youMark.getTooltip().getContent()!==message) youMark.setTooltipContent(message);
+      } else if (youMark.getTooltip()) youMark.unbindTooltip();
+      if (sim && ["positioning","active"].includes(sim.state) && canSimulateDriver()) youMark.dragging?.enable();
+      else {youMark.dragging?.disable();youMark.__snDragging=false;}
+      if (!youMark.__snDragging && !youMark.getLatLng().equals(location)) youMark.setLatLng(location);
+    }
+    var actual=recentGpsFix || (!privateGps && here);
+    if (privateGps && actual) {
+      if (!staticYouMark) staticYouMark=mapLocationPin(map,actual);
+      else if (!staticYouMark.getLatLng().equals(actual)) staticYouMark.setLatLng(actual);
+      var nearby=sim && map.latLngToLayerPoint(actual).distanceTo(map.latLngToLayerPoint(sim))<22;
+      paintSelfPin(staticYouMark,nearby?"static-near":"static","Static location");
+      if (!staticYouMark.getTooltip()) staticYouMark.bindTooltip("Static location",{direction:"bottom",permanent:true});
+    } else if (staticYouMark) {
+      staticYouMark.remove();
+      staticYouMark=null;
+    }
+    if (gpsShowAccuracy && Number.isFinite(actual?.accuracy) && actual.accuracy>0) {
       if (!gpsAccuracyCircle) {
-        gpsAccuracyCircle=L.circle(point,{radius:here.accuracy,color:"#6bdcff",weight:1,fillOpacity:.07,opacity:.62,interactive:false}).addTo(map);
+        gpsAccuracyCircle=L.circle(actual,{radius:actual.accuracy,color:"#6bdcff",weight:1,fillOpacity:.07,opacity:.62,interactive:false}).addTo(map);
       } else {
-        if (!gpsAccuracyCircle.getLatLng().equals(point)) gpsAccuracyCircle.setLatLng(point);
-        if (gpsAccuracyCircle.getRadius()!==here.accuracy) gpsAccuracyCircle.setRadius(here.accuracy);
+        if (!gpsAccuracyCircle.getLatLng().equals(actual)) gpsAccuracyCircle.setLatLng(actual);
+        if (gpsAccuracyCircle.getRadius()!==actual.accuracy) gpsAccuracyCircle.setRadius(actual.accuracy);
       }
     } else if (gpsAccuracyCircle) {
       gpsAccuracyCircle.remove();
@@ -2041,6 +2299,7 @@
   }
   function leaveCityMap() {
     if (!cityOn) return;
+    if (currentDriverSimulation()) stopDriverSimulation();
     stopDrivingMode();
     clearCityRadar();
     $("city").classList.remove("on");
@@ -3376,10 +3635,14 @@
   }
   function placeDriverOnRoute(position, row) {
     clearDriverMark();
+    if (activeDeliveryDriver() && row?.driver_account===checkoutAccount()) {
+      paintCurrentLocation();
+      if (youMark) return;
+    }
     if (!map || !position || ![position.lat,position.lng].every(Number.isFinite)) return;
     driverMark = L.circleMarker([position.lat, position.lng], {
       radius: 9, color: "#4df0ff", fillColor: "#1a3cff", fillOpacity: 0.95, weight: 2, bubblingMouseEvents:false
-    }).bindTooltip("Delivery driver", { direction: "top" }).addTo(map);
+    }).bindTooltip("Real-time location", { direction: "top" }).addTo(map);
     if(row?.driver_account) driverMark.on("click", e=> {
       if (chooseWorkspacePoint(e.latlng)) return;
       openOrderPeer(row,row.driver_account,"Delivery driver",'<p>'+escHtml(trackingText(row))+'</p>');
@@ -3392,8 +3655,10 @@
     if (!from || !to || ![from.lat,from.lng,to.lat,to.lng].every(n=>Number.isFinite(Number(n)))) return;
     if (!cityOn && typeof openCity === "function") openCity(here || from);
     var row = trackedOrders.find(row=>row.id===job.id) || job;
-    drawRoute(from, to, job.driver, row.id);
-    placeDriverOnRoute(job.driver,row);
+    var sim=row.driver_account===checkoutAccount() && currentDriverSimulation();
+    var position=sim?.state==="active" ? {lat:sim.lat,lng:sim.lng} : job.driver;
+    drawRoute(from, to, position, row.id);
+    placeDriverOnRoute(position,row);
     if (row.buyer_account && row.buyer_account!==checkoutAccount()) {
       orderCustomerMark=L.marker([to.lat,to.lng],{
         icon:L.divIcon({className:"pin drop",html:'<span class="notice-symbol">👤</span>',iconSize:[32,32]}),
@@ -3762,7 +4027,7 @@
   var fittingRoute = false;
   var routeFreeZoom=false;
   function fitOfferRoute() {
-    if(routeFreeZoom || gpsDriving || $("sn-gps-controls"))return;
+    if(routeFreeZoom || gpsDriving || currentDriverSimulation() || $("sn-gps-controls"))return;
     if (!map || typeof L === "undefined") return;
     var topEl = visRect($("top"));
     var drawer = visRect($("drawer"));
@@ -4755,6 +5020,7 @@
   var dispatchBusy = false, dispatchView = "", dispatchAccount = "";
   var dispatchQueue = Promise.resolve(), dispatchRevision = 0, renderedDispatch = 0, settlingDispatch = new Set();
   function dispatchRequest(action, details) {
+    if (action==="create" && (currentDriverSimulation() || simulationLocked)) details={...details,driver_position:null};
     var request = {action:action, details:details || {}};
     if (action === "order_hold") return testCheckoutRequest(request);
     var account = checkoutAccount();
@@ -4837,15 +5103,33 @@
       await recoverDeliveryTransitions(account);
       await recoverVendorOrder(account);
       if (account!==checkoutAccount()) return;
-      var position = driverPosition();
+      var sim=currentDriverSimulation(), sharing=sim?.state==="active";
+      if (sharing && (!canSimulateDriver() || !offersArmed())) {await stopDriverSimulation();return;}
+      var position = sim || simulationLocked ? null : driverPosition();
       var active = driverAvailable() && !!position;
-      var data = active || announcedDriverAccount === account || changedAccount && !offersArmed() && SNAuth.activeRoles().driver
-        ? await dispatchRequest("presence",{active:active,lat:position?.lat,lng:position?.lng})
+      var announce=!sim && !simulationLocked && (active || announcedDriverAccount===account ||
+        (changedAccount && !offersArmed() && SNAuth.activeRoles().driver));
+      var data=sharing
+        ? await dispatchRequest("simulation_move",{session:sim.session,lat:sim.lat,lng:sim.lng})
+        : announce ? await dispatchRequest("presence",{active:active,lat:position?.lat,lng:position?.lng})
         : await dispatchRequest("poll",{});
-      if (data.ok && account === checkoutAccount()) announcedDriverAccount = active ? account : "";
+      if (account!==checkoutAccount()) return;
+      if (data.error==="simulation_expired" && currentDriverSimulation()===sim) {
+        driverSimulation=null;
+        simulationLocked=true;
+        simulationNotice="The simulation session ended. Check the shared position before resuming GPS.";
+        paintCurrentLocation();
+        paintDriverPinControls();
+        return;
+      }
+      if (typeof data.simulation_locked==="boolean" && simulationLocked!==data.simulation_locked) {
+        simulationLocked=data.simulation_locked;
+        paintCurrentLocation();
+      }
+      paintDriverPinControls();
+      if (data.ok) announcedDriverAccount = active ? account : "";
       dispatchDelay=data.ok?0:Math.min(30000,Math.max(4000,dispatchDelay*2));
       nextDispatchPoll=Date.now()+dispatchDelay;
-      if (account!==checkoutAccount()) return;
       dispatchConnectionFailed=!data.ok;
       if (data.ok) {
         if ($("sn-order-status").textContent===dispatchConnectionMessage) orderGuidance("");
@@ -4888,7 +5172,7 @@
     if (!account || trackingAccount!==account) return;
     var saved=recoveryRead("delivery-attention",account) || {};
     var next={}, pending=[];
-    var gps=Date.now()-gpsFixAt<45000 && recentGpsFix?.accuracy<=80 ? recentGpsFix : null;
+    var gps=!currentDriverSimulation() && !simulationLocked && Date.now()-gpsFixAt<45000 && recentGpsFix?.accuracy<=80 ? recentGpsFix : null;
     for (var row of trackedOrders) {
       if (row.state!=="paid" || row.driver_account!==account || !row.vendor?.id) continue;
       var prior=saved[row.id] || {};
@@ -7669,14 +7953,14 @@
     var zoom=radarRange===.8 ? 16 : radarRange===2 ? 15 : 14;
     centerStreetMap(point,zoom);
   }
-  function centerStreetMap(point,zoom) {
+  function centerStreetMap(point,zoom,smooth) {
     if (!cityOn || !map) return;
     var top=$("top").getBoundingClientRect().bottom, bottom=$("drawer").getBoundingClientRect().top;
     var visibleCenter=(top+bottom)/2;
     var offset=bottom>top+48 ? Math.max(0,map.getSize().y/2-visibleCenter) : 0;
     var target=map.project([point.lat,point.lng],zoom).add([0,offset]);
     var center=map.unproject(target,zoom);
-    if (map.getZoom()!==zoom || !map.getCenter().equals(center)) map.setView(center,zoom,{animate:false});
+    if (map.getZoom()!==zoom || !map.getCenter().equals(center)) map.setView(center,zoom,{animate:!!smooth && !reduceRadarMotion.matches});
   }
   function watchRadarLocation() {
     if (!navigator.geolocation || radarWatch!==null) return;
@@ -7893,6 +8177,8 @@
       if (act==="gps-recenter") requestGpsView(gpsDriving?"driving":"nearby");
       if (act==="gps-follow") setGpsFollowing(!gpsFollowing);
       if (act==="gps-nearby") scanNearbyShops();
+      if (act==="driver-simulate") toggleDriverSimulation();
+      if (act==="driver-both-pins") showBothDriverPins();
       if (act==="globe-options") openGlobeOptions();
       if (["globe-focus","globe-pin","globe-place-save","globe-open-map"].includes(act) && globalViewActive()) {
         var place=globePlaceByKey(id);
@@ -8118,6 +8404,7 @@
       }
       if (act === "map-pin-settings") openPinSettings();
       if (act === "owner-gps-share") {
+        if (currentDriverSimulation() || simulationLocked) { orderGuidance("Static location stays private during a driver simulation."); return; }
         locate(async point=>{
           var reply=await listingAction({kind:"fleet-client-position",position:point});
           say(reply?.ok?"Location shared with the owner for up to 20 minutes.":"Location sharing was unavailable.");
@@ -9343,7 +9630,8 @@
         if (!Number.isFinite(row.lat) || !Number.isFinite(row.lng)) return;
         var team=Object.hasOwn(fleetTeamLabels,row.team)?row.team:"guest";
         row={...row,team};
-        var key=team+":"+row.account, title=fleetTeamLabels[team]+" · "+row.name;
+        if (row.account===me && (currentDriverSimulation() || !simulationLocked && team!=="client" && activeDeliveryDriver())) return;
+        var key=team+":"+row.account, title=fleetTeamLabels[team]+" · "+row.name+(team==="client"?"":" · Real-time location");
         var photo=profileImage(row.photo);
         var markup=photo?'<img alt="" src="'+escHtml(photo)+'">':escHtml(row.emoji || (team==="client"?"👤":"🚴"));
         var entry=fleetMapMarkers.get(key);
@@ -9471,7 +9759,7 @@
     finishPayPalReturn();
     refreshStartupShell();
     findClaimMatches(false);
-    window.__SN_4494 = true;
+    window.__SN_4496 = true;
     window.SN = {
       talk: talk, say: say, cam: cam,
       getMap: function () { return map; },
@@ -9518,6 +9806,7 @@
     });
     window.addEventListener("pagehide",saveCheckoutDraft);
     document.addEventListener("input",event=>{if (event.target.id==="sn-order-comment") saveCheckoutDraft();});
+    document.addEventListener("change",event=>{if (event.target.id==="sn-driver-vehicle") setDriverVehicle(event.target.value);});
     window.addEventListener("spacenet:signed-out", function () {
       walletReadAccount="";
       walletReadCents=null;
@@ -9533,6 +9822,10 @@
       stopDrivingMode();
       dispatchFix=null;
       selectedDriverPin=null;
+      driverSimulation=null;
+      simulationLocked=false;
+      simulationNotice="";
+      paintCurrentLocation();
       resetMapDrawer();
       clearDriverMark();
       clearRoute();
