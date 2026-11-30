@@ -171,6 +171,8 @@ Vendor list: right-click, tap, or long-press. Easy menu: photo plus each product
 
 Do the work inside the three live files. Verify on https://astranov.eu in a real browser. Say what was proven and what was not. Do not ship a patch file. Do not add a fifth “latest” section.
 
+Review the browser, server, and database paths touched by every change for dead code and duplicate work. Measure what can be removed and verify that the interface, callers, and data still behave as expected. Check dependencies and usage before retiring objects in the shared database.
+
 ### Ship
 
 No dummy shops. No HUD. No twin CLI. No overlay scripts. Guest boot stays zero Supabase.

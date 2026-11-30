@@ -1,5 +1,5 @@
 /*
- * SpaceNet 4494
+ * SpaceNet 4495
  *
  * Astranov Script is the project's name for this stack:
  * - JavaScript for the SpaceNet browser app and Node.js API handlers.
@@ -11,7 +11,7 @@
  */
 (function () {
   "use strict";
-  var VER = "4494";
+  var VER = "4495";
   var INTRO_MS = 13000;
   var LAND = [], BORDERS = [];
   function unpackLines(pack) {
@@ -95,9 +95,6 @@
   var pinch = null;
   var holdT = 0;
   var cityOn = false;
-  var skyOn = false;
-  var skyHits = [];
-  var skyAsked = false;
   var listingTried = false;
   var vendor = null;
   var drop = null;
@@ -105,7 +102,6 @@
   var shopMarks = [];
   var routeLayer = null;
   var driverMark = null;
-  var plotMark = null;
   var actorMarks = [];
   var peerThread = null;
   var gpsWatchId = null;
@@ -176,7 +172,6 @@
   }
 
   function $(id) { return document.getElementById(id); }
-  var sayHold = 0;
   function say(s) {
     /* Status text is silent on chrome — Notis forbids floating instruction banners. */
     var msg = String(s == null ? "" : s);
@@ -187,7 +182,6 @@
       el.classList.remove("on");
       el.hidden = true;
     });
-    sayHold = Date.now();
     try { if (typeof paintDrawerContent === "function") paintDrawerContent(); } catch (e) {}
   }
   function ownerMail() {
@@ -386,10 +380,6 @@
     if (r.width < 4 || r.height < 4) return null;
     return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
   }
-  function boxesHit(a, b, pad) {
-    pad = pad == null ? 8 : pad;
-    return a.left < b.right + pad && a.right > b.left - pad && a.top < b.bottom + pad && a.bottom > b.top - pad;
-  }
   function fitView() {
     var w = window.innerWidth, h = window.innerHeight;
     if (canvas) {
@@ -448,12 +438,6 @@
     while (d > Math.PI) d -= Math.PI * 2;
     while (d < -Math.PI) d += Math.PI * 2;
     return from + d;
-  }
-  function lookAt(p, dist) {
-    cam.yaw = (p.lng * Math.PI) / 180 - earthSpin();
-    cam.pitch = Math.max(-1.15, Math.min(1.15, (p.lat * Math.PI) / 180));
-    cam.dist = dist == null ? 1.16 : dist;
-    vel.yaw = 0; vel.pitch = 0; fly = null;
   }
   function flyTo(p, dist) {
     var goalYaw = wrapYaw(cam.yaw, (p.lng * Math.PI) / 180 - earthSpin());
@@ -895,7 +879,6 @@
     ctx.fillText("EARTH", earthPos.x, earthPos.y + 22);
     view.cx = keep.cx; view.cy = keep.cy; view.scale = keep.scale;
   }
-  function drawSolar(now, cx, cy, r) { drawOrrery(now); }
   function stepCam(now, dt) {
     if (fly) {
       var k = Math.min(1, (now - fly.t0) / fly.ms);
@@ -1252,7 +1235,6 @@
     else pauseGlobeRadar(now);
     layoutGlobePins();
     tickNews(now);
-    if (skyOn) drawSky(now);
     maybeLayout();
     requestAnimationFrame(loop);
   }
@@ -1536,11 +1518,6 @@
     };
     var where = (pt || aim);
     say(TIERS[i].name + (where ? " · " + where.lat.toFixed(2) + "," + where.lng.toFixed(2) : ""));
-  }
-  function pinHere(pt) {
-    rememberMapLocation(pt);
-    if (vendor) { setDrop(pt); return; }
-    say("Pinned " + pt.lat.toFixed(4) + "," + pt.lng.toFixed(4) + " · tap GPS to recalibrate");
   }
   function locate(then, unavailable) {
     if (!navigator.geolocation) {
@@ -2084,13 +2061,6 @@
       + "&plot=" + encodeURIComponent(plot);
     return "https://architect.astranov.eu/?" + q;
   }
-  function markPlot(pt) {
-    if (!map || typeof L === "undefined" || !pt) return;
-    if (plotMark) try { map.removeLayer(plotMark); } catch (e) {}
-    plotMark = L.circleMarker([pt.lat, pt.lng], {
-      radius: 10, color: "#4df0ff", fillColor: "#1a3cff", fillOpacity: 0.85, weight: 2
-    }).bindTooltip("PLOT", { direction: "top" }).addTo(map);
-  }
   function openArchitectAt(pt) {
     if (!pt || !isFinite(pt.lat) || !isFinite(pt.lng)) return;
     var url = architectUrl(pt);
@@ -2156,10 +2126,6 @@
   function clearDrawerPlacement() {
     drawerPlacement = "";
     drawerBeforePlacement = null;
-    if (map && plotMark) {
-      map.removeLayer(plotMark);
-      plotMark = null;
-    }
   }
   function dismissDrawerPlacement() {
     var previous = drawerBeforePlacement;
@@ -2217,36 +2183,12 @@
       else openSheet("Test pins", '<p class="note">This browser could not save the pins.</p>');
       return;
     }
-    if (map && plotMark) {
-      map.removeLayer(plotMark);
-      plotMark = null;
-    }
     paintActorsOnMap();
     if (!keepSheet) closeSheet();
     return true;
   }
   function isVendorRole(role) {
     return role === "vendor" || role === "delivery_services";
-  }
-  function insertActor(role) {
-    if (!signed()) { needLogin("LOGIN to insert."); return; }
-    if (!listPt) { say("Hold a map spot first."); return; }
-    role = role === "driver" || role === "client" || role === "vendor" || role === "delivery_services" ? role : "vendor";
-    var nameEl = null;
-    var label = role === "delivery_services" ? "DELIVERY SERVICES" : role.toUpperCase();
-    var ph = role === "delivery_services"
-      ? "Courier / platform city office name"
-      : (role === "vendor" ? "Shop / Google Business name" : role === "driver" ? "Driver name" : "Client / house name");
-    showDrawerPlacement("NAME · " + label,
-      '<p class="note">' + (role === "delivery_services"
-        ? "Same UX as restaurant vendors — sells delivery, not products. DoorDash/DH list as this type."
-        : ("Name this " + role + " at " + listPt.lat.toFixed(5) + ", " + listPt.lng.toFixed(5))) + "</p>" +
-      '<input id="sn-actor-name" class="field" placeholder="' + ph + '" />' +
-      (isVendorRole(role) ? '<input id="sn-actor-gbp" class="field" placeholder="Google Business Profile URL or place id" />' : "") +
-      '<button type="button" class="sheet-go primary" data-act="save-actor" data-role="' + role + '">SAVE · VERIFY</button>' +
-      '<button type="button" class="sheet-go" data-act="placement-close">CANCEL</button>');
-    nameEl = $("sn-actor-name");
-    if (nameEl) nameEl.focus();
   }
   function saveActor(role) {
     if (!signed() || !listPt) return;
@@ -2858,67 +2800,7 @@
       '<p class="note">Astranov Cybernetics Architecture. Founded 12/04/2026. SpaceNet is the live surface.</p>' +
       '<a class="sheet-go primary" href="https://astranov.eu">astranov.eu</a>');
   }
-  var dockTabs = [];
-  var dockFocus = "";
-  function paintDockTabs() {
-    var rail = $("sn-tabs");
-    if (!rail) return;
-    rail.innerHTML = "";
-    dockTabs.forEach(function (t) {
-      var b = document.createElement("button");
-      b.type = "button";
-      b.className = "tab " + t.kind + (dockFocus === t.id && !t.min ? " on" : "");
-      b.setAttribute("data-tab", t.id);
-      b.appendChild(document.createTextNode(t.title));
-      var fill = document.createElement("button");
-      fill.type = "button";
-      fill.className = "fill";
-      fill.setAttribute("data-fill", t.id);
-      fill.textContent = t.min ? "+" : "–";
-      b.appendChild(fill);
-      rail.appendChild(b);
-    });
-    var sh = $("sn-sheet");
-    if (sh) {
-      var focused = dockTabs.filter(function (t) { return t.id === dockFocus; })[0];
-      var show = !!(focused && !focused.min && focused.kind !== "support" && focused.html);
-      sh.classList.toggle("on", show);
-      sh.classList.toggle("min", !!(focused && focused.min));
-    }
-  }
-  function upsertTab(tab) {
-    var i = -1;
-    dockTabs.forEach(function (t, n) { if (t.id === tab.id) i = n; });
-    if (i >= 0) dockTabs[i] = Object.assign(dockTabs[i], tab);
-    else dockTabs.push(tab);
-    dockFocus = tab.id;
-    tab.min = false;
-    paintDockTabs();
-  }
-  function minTab(id) {
-    dockTabs.forEach(function (t) {
-      if (t.id === id) t.min = !t.min;
-    });
-    var cur = dockTabs.filter(function (t) { return t.id === id; })[0];
-    if (cur && !cur.min) dockFocus = id;
-    paintDockTabs();
-    if (id === "support" && cur && cur.min) document.body.classList.remove("sn-support");
-    if (id === "support" && cur && !cur.min) document.body.classList.add("sn-support");
-  }
-  function focusTab(id) {
-    var t = dockTabs.filter(function (x) { return x.id === id; })[0];
-    if (!t) return;
-    t.min = false;
-    dockFocus = id;
-    paintDockTabs();
-    if (t.kind === "support") {
-      document.body.classList.add("sn-support");
-      var inp = $("in");
-      if (inp) { inp.placeholder = "Support · type or tap MIC"; inp.focus(); }
-    } else {
-      if (t.html) openSheet(t.title, t.html);
-    }
-  }
+  var offerCards = new Map();
   var sound = { enabled: false, master: 100, news: 65, offers: 65, ambient: 15, helper: 65 };
   var audioContext, ambientGain, ambientFilter, ambientBand = "", soundConfigured=false, deliveryFlashTimer;
   try {
@@ -3434,7 +3316,7 @@
       "<h3>" + escHtml(title.toUpperCase()) + "</h3>" +
       '<p class="note">' + note + (isFinite(Number(job.km)) ? " · " + Number(job.km).toFixed(1) + " km" : "") + "</p>" +
       body + "</div>";
-    upsertTab({ id: id, kind: "offer", title: title.slice(0, 16).toUpperCase(), html: html, min: false, jobId: job.id, mode: mode });
+    offerCards.set(String(job.id), html);
     paintDrawerContent();
     paintOfferHud();
     openOfferDrawer();
@@ -3443,7 +3325,7 @@
     clearOfferCountdown();
     offerActiveId = null;
     pendingOffer = null;
-    dockTabs = dockTabs.filter(function (t) { return !(t.kind === "offer" && String(t.jobId) === String(jobId)); });
+    offerCards.delete(String(jobId));
     paintDrawerContent();
     paintOfferHud();
     if (orderRouteId === String(jobId)) {
@@ -3481,7 +3363,7 @@
     ensureHopConfirms(job);
     if (!jobs.filter(function (j) { return String(j.id) === String(job.id); }).length) jobs.unshift(job);
     pendingOffer = null;
-    dockTabs = dockTabs.filter(function (tab) { return tab.id !== "offer-" + received.id; });
+    offerCards.delete(String(received.id));
     if (received.role === "driver" && received.driver) {
       job.driver = received.driver;
       job.driverId = received.driver.id;
@@ -5731,7 +5613,6 @@
     materialize(true);
     say(signed() ? "NODE · replica idle. Go live from Power after Terms." : "NODE · login required to go live.");
   }
-  function openPower() { /* power is hold-to-toggle offers. no menu. */ }
   function closePower() { var sh = $("sn-power-sheet"); if (sh) sh.classList.remove("on"); }
   var hist = [];
   function speakIfVoice(s, fromVoice) {
@@ -5836,20 +5717,6 @@
       updateAIStatus(fallback);
       if (drawerAI && !fromVoice) hunt(q);
     }).finally(function () { aiPending = false; });
-  }
-  function clockLine(d, utc) {
-    var opt = { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", hour12: false };
-    if (utc) opt.timeZone = "UTC";
-    try { return d.toLocaleString("en-GB", opt) + (utc ? " UTC" : ""); } catch (e) { return d.toISOString(); }
-  }
-  function paintIsland() {
-    var d = new Date();
-    var loc = $("sn-local"), utc = $("sn-utc");
-    if (loc) loc.textContent = clockLine(d, false);
-    if (utc) utc.textContent = clockLine(d, true);
-    var node = $("sn-node");
-    if (node) node.textContent = "";
-    layoutChrome();
   }
   var resourceFrames = 0;
   function closeResourceMonitor() {
@@ -6161,7 +6028,7 @@
     window.addEventListener("offline", sample);
   }
   function layoutChrome() {
-    var W = window.innerWidth, H = window.innerHeight, pad = 10;
+    var H = window.innerHeight;
     /* Push chrome apart: measure blockers, never stack. */
     var gps = $("gps");
     var lift = Math.max(70, Number(String(getComputedStyle(document.documentElement).getPropertyValue("--drawer-h")).replace("px", "")) || drawerH || 70);
@@ -6201,19 +6068,6 @@
       supportBtn ? supportBtn.getBoundingClientRect().bottom : 0);
     document.body.classList.toggle("drawer-covers-map-controls", H - lift < upperControls + 56);
     layoutQuickSliders();
-    var skyBtn = $("sn-sky-btn");
-    if (skyBtn) {
-      var bw = Math.max(48, skyBtn.offsetWidth || 48);
-      var bh = Math.max(64, skyBtn.offsetHeight || 64);
-      var gpsR = visRect(gps);
-      var x = W - bw - pad;
-      var y = gpsR ? gpsR.top - bh - 10 : H - bh - pad - lift;
-      y = Math.max(pad + 100, Math.min(y, H - bh - pad));
-      skyBtn.style.setProperty("top", Math.round(y) + "px", "important");
-      skyBtn.style.setProperty("left", Math.round(x) + "px", "important");
-      skyBtn.style.setProperty("right", "auto", "important");
-      skyBtn.style.setProperty("bottom", "auto", "important");
-    }
     syncRadarHud();
   }
   var layoutIssue="", layoutFrame=0;
@@ -6472,11 +6326,10 @@
     recordTransaction(row);
     activeExchange = [];
     /* Close current-task chrome; history remains. */
-    dockTabs = dockTabs.filter(function (t) { return !(t.kind === "offer" && String(t.jobId) === String(job && job.id)); });
+    offerCards.delete(String(job && job.id));
     offerActiveId = null;
     pendingOffer = null;
     paintOfferHud();
-    paintDockTabs();
     paintDrawerContent();
     setDrawerHeight(collapsedDrawerH());
   }
@@ -6664,8 +6517,7 @@
     load(true);
   }
   function currentTaskHtml() {
-    var offers = dockTabs.filter(function (t) { return t.kind === "offer" && !t.min; });
-    if (offers.length) return offers.map(function (t) { return t.html || ""; }).join("");
+    if (offerCards.size) return Array.from(offerCards.values()).join("");
     var active = jobs.filter(function (j) { return j && j.stage < 4; }).slice(0, 1);
     if (!active.length) return '';
     return active.map(function (j) {
@@ -7848,16 +7700,6 @@
       support.__sn = true;
       support.addEventListener("click", function (e) { e.preventDefault(); e.stopPropagation(); openSupport(); });
     }
-    var tabsRail = $("sn-tabs");
-    if (tabsRail && !tabsRail.__sn) {
-      tabsRail.__sn = true;
-      tabsRail.addEventListener("click", function (e) {
-        var fill = e.target.closest("[data-fill]");
-        if (fill) { e.preventDefault(); e.stopPropagation(); minTab(fill.getAttribute("data-fill")); return; }
-        var tab = e.target.closest("[data-tab]");
-        if (tab) { e.preventDefault(); focusTab(tab.getAttribute("data-tab")); }
-      });
-    }
     var jobsBtn = $("sn-tasks-btn"), findBtn = $("sn-find-btn"), nodeBtn = $("sn-node-btn");
     if (jobsBtn) jobsBtn.addEventListener("click", openJobs);
     if (findBtn) findBtn.addEventListener("click", openFind);
@@ -8424,8 +8266,6 @@
       if (act === "next") advanceStage(id);
       if (act === "pay") payJob(id);
     });
-    paintIsland();
-    setInterval(paintIsland, 1000);
   }
   function openDeposit() {
     var money = $("sn-money");
@@ -8441,12 +8281,6 @@
     });
     say("Rules updated.");
   }
-  /* Sky applet removed from lean stamp chrome (no #sn-sky* nodes). Stubs keep call sites safe. */
-  var SKY = [];
-  function closeSky() { skyOn = false; }
-  function openSky() { skyOn = false; }
-  function drawSky() {}
-  function bindSky() {}
 
   function createMapWorkspace({ request, account, escape, formatDate, openDrawer, openPeer, openAccount, refreshAccount, pickPoint, locate, showVendor, showOrder, updateVendor }) {
     var conversation = null;
@@ -9466,12 +9300,11 @@
     refreshWalletBalance();
     paintViewBtn();
     if (signed()) testCheckoutRequest();
-    bindSky();
     loadJobs();
     finishPayPalReturn();
     refreshStartupShell();
     findClaimMatches(false);
-    window.__SN_4494 = true;
+    window.__SN_4495 = true;
     window.SN = {
       talk: talk, say: say, cam: cam,
       getMap: function () { return map; },

@@ -467,7 +467,6 @@
     var inNow = !!(u && u.email);
     var name = inNow ? (u.name || u.email) : "Guest";
     var mail = inNow ? u.email : "Not signed in";
-    var tel = (u && u.phone) || read("sn:phone", "") || "";
     var mine = "";
     try {
       if (window.SN && typeof SN.walletLabel === "function") mine = SN.walletLabel();
