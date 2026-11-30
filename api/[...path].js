@@ -19,6 +19,7 @@ const handlers = {
   "paypal/config": require("../lib/http/paypal"),
   "paypal/create-order": require("../lib/http/paypal/create-order"),
   "paypal/capture-order": require("../lib/http/paypal/capture-order"),
+  "support": require("../lib/http/support/open"),
   "support/open": require("../lib/http/support/open"),
   "auth/config": require("../lib/http/auth/config"),
   "partners/orders": require("../lib/http/partners/orders"),

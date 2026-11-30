@@ -1,5 +1,5 @@
 /*
- * SpaceNet 4490
+ * SpaceNet 4492
  *
  * Astranov Script is the project's name for this stack:
  * - JavaScript for the SpaceNet browser app and Node.js API handlers.
@@ -11,7 +11,7 @@
  */
 (function () {
   "use strict";
-  var VER = "4490";
+  var VER = "4492";
   var INTRO_MS = 13000;
   var LAND = [], BORDERS = [];
   function unpackLines(pack) {
@@ -116,10 +116,11 @@
   var STAGES = ["ACCEPT", "PICKUP HANDOFF", "IN TRANSIT", "DELIVERED", "RECEIVED"];
   var view = { cx: 0, cy: 0, scale: 120, w: 1, h: 1 };
   var SIDEREAL_DAY_S = 86164.0905;
+  var globeMotionPreference = matchMedia("(prefers-reduced-motion: reduce)");
   var earthOpenTime = performance.now();
   var earthStartPhase = ((Date.now() / 1000) % SIDEREAL_DAY_S) * 2 * Math.PI / SIDEREAL_DAY_S;
   // Keep the starting meridian aligned to sidereal time, then animate at viewing speed.
-  var globeDaySeconds = matchMedia("(prefers-reduced-motion: reduce)").matches ? SIDEREAL_DAY_S : 300;
+  var globeDaySeconds = globeMotionPreference.matches ? SIDEREAL_DAY_S : 300;
   var listPt = null;
   var listAlt = "street";
   function loadActors() {
@@ -143,12 +144,6 @@
   function needLogin(why) {
     say((why || "LOGIN first.") + "");
     if (window.SNAuth && SNAuth.open) SNAuth.open();
-  }
-  function isProductBug(text) {
-    var t = String(text || "").toLowerCase();
-    if (!t) return false;
-    if (/peer|message (him|her|them|driver|vendor|client)|dispute with|refund (me|from)|pay the driver|order (late|wrong)|where is my|talk to (the )?(driver|vendor|client)/.test(t)) return false;
-    return /bug|broken|crash|error|glitch|freeze|won't|wont|can't|cant|login|power|offer|drawer|map|globe|button|ui|screen|reload|cache|wallet|av€|paypal|stamp|cursor|fix|product/.test(t);
   }
   function daysSinceJ2000() { return Date.now() / 86400000 + 2440587.5 - 2451545.0; }
   function earthSpin() {
@@ -2095,7 +2090,6 @@
       $("city").classList.remove("picking-workspace-point");
     }
     closeResourceMonitor();
-    if ($("sn-support-sheet").classList.contains("on")) setSupport(false);
     if (radarExpanded) closeRadar();
     drawerProfile = null;
     drawerAI = false;
@@ -2127,7 +2121,7 @@
   function openWorkspacePeer(target,name,header) {
     showDrawerPlacement(name,(header || "") + workspace.section(target,name));
   }
-  function showDrawerPlacement(title, content) {
+  function showDrawerPlacement(title, content, compact) {
     resetMapDrawer();
     if (!drawerPlacement) drawerBeforePlacement = { height: drawerH, scroll: $("sheet").scrollTop };
     drawerPlacement = '<section class="drawer-profile drawer-placement">' +
@@ -2136,7 +2130,11 @@
     if ($("sn-sheet").classList.contains("on")) closeSheet();
     else paintDrawerContent();
     $("sheet").scrollTop = 0;
-    setDrawerHeight(Math.max(offerDrawerH(), drawerH));
+    if (compact) {
+      drawerBeforePlacement={height:collapsedDrawerH(),scroll:0};
+      fitPendingDrawer($("sheet").firstElementChild);
+    }
+    else setDrawerHeight(Math.max(offerDrawerH(), drawerH));
   }
   function clearDrawerPlacement() {
     drawerPlacement = "";
@@ -2151,6 +2149,7 @@
     clearDrawerPlacement();
     paintDrawerContent();
     setDrawerHeight(previous ? previous.height : collapsedDrawerH());
+    if (drawerH<=collapsedDrawerH()+8 && (!$("sn-delivery-attention").hidden || !$("sn-order-guidance").hidden)) fitPendingDrawer();
     $("sheet").scrollTop = previous ? previous.scroll : 0;
   }
   function listAt(pt) {
@@ -2804,6 +2803,11 @@
     if (homeUpdating) return;
     homeUpdating = true;
     syncHomeControls();
+    saveCheckoutDraft();
+    try {
+      sessionStorage.removeItem("sn:checkout-after-auth");
+      sessionStorage.removeItem("sn:history-after-auth");
+    } catch {}
     try { await clearSpaceNetCache(); } catch (e) {}
     try {
       if (navigator.serviceWorker) {
@@ -2816,6 +2820,7 @@
       }
     } catch (e) {}
     var updated = new URL(location.href);
+    ["listing","lat","lng"].forEach(key=>updated.searchParams.delete(key));
     updated.searchParams.set("v", homeVersion || VER);
     updated.searchParams.set("t", Date.now());
     location.replace(updated.href);
@@ -2825,8 +2830,6 @@
       '<p class="note">Astranov Cybernetics Architecture. Founded 12/04/2026. SpaceNet is the live surface.</p>' +
       '<a class="sheet-go primary" href="https://astranov.eu">astranov.eu</a>');
   }
-  var supportOn = false;
-  var supportTicket = "";
   var dockTabs = [];
   var dockFocus = "";
   function paintDockTabs() {
@@ -2882,7 +2885,6 @@
     paintDockTabs();
     if (t.kind === "support") {
       document.body.classList.add("sn-support");
-      supportOn = true;
       var inp = $("in");
       if (inp) { inp.placeholder = "Support · type or tap MIC"; inp.focus(); }
     } else {
@@ -3524,107 +3526,98 @@
     hiddenOfferId=null;
     closeJobs();
     if(!$("sn-checkout-client") || !$("sn-sheet").classList.contains("on"))closeSheet();
-    if (!cityOn) openCity(job.vendor);
+    if (!job.shared && !cityOn) openCity(job.vendor);
     paintActiveOfferCard(job, "pending");
     $("sheet").scrollTop = 0;
-    drawRoute(job.vendor, job.drop, job.driver, job.shared ? job.id : null);
+    if (cityOn) drawRoute(job.vendor, job.drop, job.driver, job.shared ? job.id : null);
     if (!job.shared) startOfferCountdown(13, function () { declineOffer(job.id); });
   }
   function openOfferDrawer() {
     if (newsSelection) stopNews();
-    setDrawerHeight(Math.round(window.innerHeight / 3));
+    fitPendingDrawer($("active-offer-body"));
   }
   function offerDrawerH() {
     return Math.max(collapsedDrawerH(), Math.min(maxDrawerH(), Math.round(window.innerHeight * (2 / 3))));
   }
   function collapsedDrawerH() { return 64; }
 
-  function setSupport(on) {
-    if (on) resetMapDrawer();
-    supportOn = !!on;
-    var btn = $("sn-support");
-    if (btn) btn.classList.toggle("on", supportOn);
-    var desk = $("sn-support-sheet");
-    if (!desk) return;
-    if (!supportOn) {
-      desk.classList.remove("on");
-      desk.innerHTML = "";
-      layoutChrome();
-      say("AI support closed.");
-      return;
-    }
-    intro = false;
-    desk.innerHTML =
-      '<div class="sheet-bar"><b class="sheet-ttl">AI SUPPORT · CURSOR</b><button type="button" class="sheet-x" data-act="support-close">HIDE</button></div>' +
-      '<p class="note">Product / bugs only — routes to Cursor (official programmer). Peer issues (orders, disputes, “where is my driver”) → tap a pin on the map and MESSAGE. No human support.</p>' +
-      '<textarea id="sn-support-matter" placeholder="Describe the product bug / what broke"></textarea>' +
-      '<button type="button" class="sheet-go" data-act="support-mic">MIC</button>' +
-      '<button type="button" class="sheet-go primary" data-act="support-send">SEND TO CURSOR AI</button>' +
-      '<button type="button" class="sheet-go" data-act="support-peer-hint">PEER ISSUE? USE MAP MSG</button>';
-    desk.classList.add("on");
-    setDrawerHeight(offerDrawerH());
-    var ta = $("sn-support-matter");
-    if (ta) ta.focus();
-    say("AI support · product bugs only.");
-  }
   function openSupport() {
-    if (checkoutAccount()) { workspace.supportDesk(); return; }
-    if (supportOn) { setSupport(false); return; }
-    setSupport(true);
+    if (checkoutAccount()) workspace.supportDesk();
+    else openSupportRequest();
   }
-  function listenSupport() {
-    if (!(window.SpeechRecognition || window.webkitSpeechRecognition)) { say("Type in the support menu."); return; }
-    var Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
-    var rec = new Rec();
-    rec.lang = "en-GB";
-    rec.interimResults = false;
-    rec.continuous = false;
-    rec.onresult = function (ev) {
-      var t = ev.results[0][0].transcript;
-      var ta = $("sn-support-matter");
-      if (ta) ta.value = t;
-      sendSupport(t, true);
-    };
-    try { rec.start(); say("Support listening…"); } catch (e) { say("Mic busy."); }
-  }
-  function sendSupport(matter, fromVoice) {
-    matter = String(matter || "").trim();
-    if (!matter) { say("Describe the product bug."); return; }
-    if (!isProductBug(matter)) {
-      setSupport(false);
-      openSheet("PEER CHANNEL",
-        '<p class="note">That sounds like a peer / order issue — not a product bug. Tap a vendor, driver, or client pin on the map and use MESSAGE. AI Support (Cursor) is for fixable product bugs only.</p>' +
-        '<button type="button" class="sheet-go primary" data-act="close">GOT IT</button>');
-      say("Peer issue · use map messaging.");
-      return;
-    }
-    var t = authToken();
-    var who = "";
-    try {
-      var u = window.SNAuth && SNAuth.user && SNAuth.user();
-      who = (u && (u.name || u.email)) || "";
-    } catch (e) {}
-    say("Cursor AI…");
-    fetch("/api/support/open", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: t ? "Bearer " + t : "" },
-      body: JSON.stringify({ matter: matter, name: who || "guest", ticket: supportTicket, channel: "cursor", kind: "product-bug" })
-    }).then(function (r) { return r.json(); }).then(function (j) {
-      if (j && j.ticket) supportTicket = j.ticket;
-      var text = (j && j.say) || ("Bug ticket " + (supportTicket || "parked") + " → Cursor AI programmer.");
-      say(text);
-      speakIfVoice(text, fromVoice);
+  function openSupportRequest(message, subject, fromVoice) {
+    showDrawerPlacement("Request support",
+      '<form id="sn-support-request">' +
+      '<label>Subject<input class="field" name="subject" minlength="5" maxlength="100" required></label>' +
+      '<label>What happened?<textarea class="field" name="message" minlength="10" maxlength="1000" required></textarea></label>' +
+      '<button class="sheet-go primary">Send support request</button>' +
+      '<p role="status" class="note">Your request goes to the SpaceNet support desk.</p></form>',true);
+    var form=$("sn-support-request");
+    form.elements.subject.value=subject || "SpaceNet support";
+    form.elements.message.value=(message || "").slice(0,1000);
+    var receipt=form.querySelector('[role="status"]'), send=form.querySelector("button");
+    var previous, requestId;
+    form.addEventListener("submit",async function (event) {
+      event.preventDefault();
+      if (send.disabled) return;
+      var entry={subject:form.elements.subject.value.trim(),message:form.elements.message.value.trim()};
+      var content=JSON.stringify(entry);
+      send.disabled=true;
+      receipt.textContent="Sending request…";
       try {
-        var prompt = "SpaceNet product bug on astranov.eu stamp:\n" + matter + (supportTicket ? ("\nTicket: " + supportTicket) : "");
-        var url = "https://cursor.com/agents?prompt=" + encodeURIComponent(prompt.slice(0, 1500));
-        window.open(url, "_blank", "noopener");
-      } catch (e2) {}
-    }).catch(function () {
-      try {
-        window.open("https://cursor.com/agents?prompt=" + encodeURIComponent("SpaceNet bug: " + matter.slice(0, 1200)), "_blank", "noopener");
-      } catch (e3) {}
-      say("Opened Cursor AI with your bug note.");
+        if (content!==previous) {
+          requestId=crypto.randomUUID();
+          previous=content;
+        }
+        var headers={"Content-Type":"application/json"}, token=authToken();
+        if (token) headers.Authorization="Bearer "+token;
+        var response=await fetch("/api/support",{
+          method:"POST",headers:headers,body:JSON.stringify({...entry,request_id:requestId})
+        });
+        var reply=await response.json();
+        if (!response.ok || !reply.ok || typeof reply.ticket!=="string") {
+          if (response.status===409) previous=null;
+          throw new Error(reply.error || "Support is temporarily unavailable. Try again.");
+        }
+        var confirmation="Request sent. Ticket "+reply.ticket+".";
+        if (form.isConnected) {
+          form.elements.subject.readOnly=true;
+          form.elements.message.readOnly=true;
+          send.hidden=true;
+          receipt.textContent=confirmation;
+          fitPendingDrawer(form.closest(".drawer-placement"));
+        }
+        speakIfVoice(confirmation,fromVoice);
+      } catch (error) {
+        receipt.textContent=error.message || "Could not send the request. Try again.";
+        send.disabled=false;
+        if (form.isConnected) fitPendingDrawer(form.closest(".drawer-placement"));
+      }
     });
+  }
+  function systemStatus(fromVoice) {
+    var order=relevantActiveOrder(), alert=deliveryAttention[0];
+    var delivery=dispatchConnectionFailed ? dispatchConnectionMessage
+      : alert ? alert.vendor.name+" · "+alert.label
+      : order ? order.vendor.name+" · "+trackingText(order)
+      : checkoutAccount() ? (trackingAccount===checkoutAccount() ? "No active orders." : "Checking for active orders…")
+      : "Sign in to see your orders.";
+    var version="Build "+VER+" · "+(navigator.onLine ? "Online" : "Offline");
+    showDrawerPlacement("System status",'<p role="status">'+escHtml(version)+'</p><p>'+escHtml(delivery)+
+      '</p><p>Vendor crawler · '+escHtml(vendorCrawlerState)+'</p><p>News crawler · '+escHtml(newsCrawlerState)+'</p>'+
+      (order || alert ? '<button class="sheet-go" data-act="track-order" data-id="'+escHtml((alert || order).id)+'">Open order</button>' : "")+
+      '<button class="sheet-go" data-act="request-support">Request support</button>',true);
+    speakIfVoice(version+". "+delivery,fromVoice);
+  }
+  function supportCommand(command,fromVoice) {
+    if (/^\/?(?:system status|status|what(?:'s| is) happening|what(?:'s| is) wrong)[?.!]*$/i.test(command)) {
+      systemStatus(fromVoice);
+      return true;
+    }
+    var match=command.match(/^\/?(support(?: request)?|(?:send|file) (?:a )?support request|report (?:a )?(?:bug|problem))(?=$|[ :.,!?])[\s:.,!?]*(.*)$/is);
+    if (!match) return false;
+    openSupportRequest(match[2],"SpaceNet support",fromVoice);
+    return true;
   }
   function haversineKm(a, b) {
     var R = 6371;
@@ -4313,7 +4306,7 @@
     });
     else if (recoveryRead("cart",me)?.vendor?.id===vendor.id) recoveryWrite("cart",me,null);
   }
-  var recoveredAccount="", restoredOrderAccount="";
+  var recoveredAccount="", recoveredCheckout=null;
   function recoverCheckoutDraft() {
     var me=checkoutAccount();
     if (!me || recoveredAccount===me) return;
@@ -4325,12 +4318,15 @@
     var saved=draft.vendor.test?loadTestPins().find(pin=>pin.id===draft.vendor.id):draft.vendor;
     if (!saved) return;
     if (draft.pin?.account===me) pickedCheckoutAddress=draft.pin;
-    vendor=saved;
-    cart=draft.cart;
-    if (cartSubtotal()>0 || saved.externalOrdering) {
-      resumeCheckout();
-      say("Restored your checkout draft.");
-    }
+    recoveredCheckout={account:me,vendor:saved,cart:draft.cart};
+    paintDeliveryAttention();
+  }
+  function continueRecoveredCheckout() {
+    if (!recoveredCheckout || recoveredCheckout.account!==checkoutAccount()) return;
+    ({vendor,cart}=recoveredCheckout);
+    recoveredCheckout=null;
+    paintDeliveryAttention();
+    resumeCheckout();
   }
   function sameSubmission(a,b) {
     return JSON.stringify(a?.orders)===JSON.stringify(b?.orders);
@@ -4706,7 +4702,7 @@
     mountDeliveryPicker(clients,update);
   }
 
-  var dispatchBusy = false, dispatchPickup = "", dispatchView = "", dispatchAccount = "";
+  var dispatchBusy = false, dispatchView = "", dispatchAccount = "";
   var dispatchQueue = Promise.resolve(), dispatchRevision = 0, renderedDispatch = 0, settlingDispatch = new Set();
   function dispatchRequest(action, details) {
     var request = {action:action, details:details || {}};
@@ -4784,7 +4780,7 @@
       if (driverAvailable() && selectedDriverPin?.accountId !== account) ensureDriverGps();
       var changedAccount=dispatchAccount!==account;
       if (changedAccount) {
-        dispatchPickup="";dispatchView="";dispatchAccount=account;dispatchRecoveryAt=0;transitionRecoveryAt=0;
+        dispatchView="";dispatchAccount=account;dispatchRecoveryAt=0;transitionRecoveryAt=0;
         selectedDriverPin=recoveryRead("driver-pin",account);
       }
       await recoverSubmittedDelivery(account);
@@ -4799,20 +4795,38 @@
       if (data.ok && account === checkoutAccount()) announcedDriverAccount = active ? account : "";
       dispatchDelay=data.ok?0:Math.min(30000,Math.max(4000,dispatchDelay*2));
       nextDispatchPoll=Date.now()+dispatchDelay;
+      if (account!==checkoutAccount()) return;
       dispatchConnectionFailed=!data.ok;
-      if (data.ok && account === checkoutAccount()) await displayDispatch(data);
-      else if (account===checkoutAccount()) paintDispatchOrders();
+      if (data.ok) {
+        if ($("sn-order-status").textContent===dispatchConnectionMessage) orderGuidance("");
+        await displayDispatch(data);
+      } else {
+        orderGuidance(dispatchConnectionMessage);
+        paintDispatchOrders();
+      }
     } finally { dispatchBusy = false; }
   }
   var trackedOrders=[], trackingAccount="", dispatchMessage="", dispatchConnectionFailed=false, deliveryAttention=[];
+  var dispatchConnectionMessage="The delivery service is unavailable. Retrying; your orders are saved.";
+  function relevantActiveOrder() {
+    if (trackingAccount!==checkoutAccount()) return;
+    var active=trackedOrders.filter(activeDelivery);
+    var selected=recoveryRead("route",trackingAccount)?.id;
+    return active.find(row=>row.id===selected) || active.find(row=>row.mine) || active[0];
+  }
   function paintDeliveryAttention() {
-    var button=$("sn-delivery-attention"), pending=deliveryAttention[0];
-    button.hidden=!pending;
+    var order=relevantActiveOrder(), draft=recoveredCheckout?.account===checkoutAccount()?recoveredCheckout:null;
+    var pending=deliveryAttention[0] || (order ? {...order,label:trackingText(order)} : null);
+    var button=$("sn-delivery-attention"), visible=!!(pending || draft);
+    var wasHidden=button.hidden;
+    button.hidden=!visible;
     $("drawer").classList.toggle("delivery-pending",!!pending);
     button.dataset.id=pending?.id || "";
-    var label=pending ? pending.vendor.name+" · "+pending.label : "";
+    button.dataset.act=pending?"track-order":"resume-saved-checkout";
+    var label=pending ? pending.vendor.name+" · "+pending.label : draft ? "Continue checkout · "+draft.vendor.name : "";
     if (deliveryAttention.length>1) label+=" · +"+(deliveryAttention.length-1);
     if (button.textContent!==label) button.firstElementChild.textContent=label;
+    if (visible && wasHidden && (drawerH<=collapsedDrawerH()+8 || (!$("sn-install-entry").hidden && drawerH===120))) fitPendingDrawer();
   }
   function paintCustomerNotice() {
     var pending=deliveryAttention.some(item=>item.id===orderRouteId && item.phase==="deliver");
@@ -4847,16 +4861,16 @@
     paintDeliveryAttention();
     paintCustomerNotice();
     var alert=deliveryAttention.find(item=>item.urgent && next[item.id].alerted!==item.phase);
-    if (alert && !document.hidden && !pendingOffer && !pickingDestination && !drawerPointPicker &&
+    if (alert && !document.hidden && !pendingOffer && !pickingDestination && !drawerPointPicker && !$("sn-support-request") &&
       !$("sn-sheet").classList.contains("on") && !document.activeElement?.matches("input,textarea,select")) {
       next[alert.id].alerted=alert.phase;
-      openTrackedOrder(alert.id);
+      openTrackedOrder(alert.id,null,true);
       signalDelivery();
     }
     if (JSON.stringify(saved)!==JSON.stringify(next)) recoveryWrite("delivery-attention",account,Object.keys(next).length ? next : null);
   }
   function trackingText(row) {
-    var states={waiting:"Waiting for a driver",offered:"Offer sent to a driver",accepted:"Driver accepted",paid:"Driver assigned · checkout confirmed",done:"Delivery completed",pickup:"Pickup available",collected_order:"Vendor pickup confirmed",payment_failed:"Payment failed"};
+    var states={waiting:"Looking for a driver",offered:"Offer sent to a driver",accepted:"Driver accepted",paid:"Driver assigned · checkout confirmed",done:"Delivery completed",pickup:"No driver is assigned. Choose pickup or try again.",collected_order:"Vendor pickup confirmed",payment_failed:"Payment failed"};
     var text=states[row.state] || row.state;
     if(row.state==="paid") {
       var minutes=Math.ceil(VENDOR_PREP_MIN-(Date.now()-Date.parse(row.created))/60000);
@@ -4918,7 +4932,7 @@
     shopMarks.concat(actorMarks).forEach(paintNoticePin);
     var list=$("dispatch-order-list");
     if (!list) return;
-    var html='<p class="note" role="status">'+escHtml(dispatchConnectionFailed ? "Delivery connection unavailable. Reconnecting…" : dispatchMessage || (driverAvailable()
+    var html='<p class="note" role="status">'+escHtml(dispatchConnectionFailed ? dispatchConnectionMessage : dispatchMessage || (driverAvailable()
       ? driverPosition() ? "Driver online · waiting for delivery offers." : "Allow GPS or choose a driver pin."
       : "Enable the delivery driver role and turn Power on to receive offers."))+'</p>'+
       (trackingMarkup() || '<p class="note">No delivery orders yet.</p>');
@@ -4926,8 +4940,9 @@
   }
   function openDispatchOrders() {
     showDrawerPlacement("Delivery orders", '<div id="dispatch-order-list"></div>'+driverLocationControls()+
-      (!SNAuth.activeRoles().driver ? '<button class="sheet-go" data-act="enable-delivery">Enable delivery driver</button>' : ''));
+      (!SNAuth.activeRoles().driver ? '<button class="sheet-go" data-act="enable-delivery">Enable delivery driver</button>' : ''),true);
     paintDispatchOrders();
+    fitPendingDrawer($("sheet").firstElementChild);
   }
   function trackingActions(row) {
     var account=checkoutAccount(), id=escHtml(row.id);
@@ -4956,7 +4971,7 @@
     recoveryWrite("route",checkoutAccount(),{id:row.id});
     if (row.drop && orderRouteId!==row.id && !fromMap) drawAcceptedRoute(row);
     showDrawerPlacement(row.vendor.name,'<p role="status" id="tracking-details">'+escHtml(trackingText(row))+'</p><div id="tracking-actions">'+trackingActions(row)+'</div>' +
-      orderPeerButtons(row));
+      orderPeerButtons(row),true);
     $("tracking-details").dataset.id=id;
   }
   async function displayDispatch(data) {
@@ -4965,14 +4980,6 @@
     if(Array.isArray(data.tracking) || Array.isArray(data.checkout)) {
       trackedOrders=Array.isArray(data.tracking) ? data.tracking : data.checkout.map(row=>({...row,mine:true}));
       trackingAccount=checkoutAccount();
-      if (restoredOrderAccount!==trackingAccount) {
-        restoredOrderAccount=trackingAccount;
-        var previous=recoveryRead("route",trackingAccount);
-        var restored=trackedOrders.find(row=>row.id===previous?.id && activeDelivery(row));
-        if (restored && !data.assignment && !$("sn-sheet").classList.contains("on") && !drawerHome && !drawerProfile && !drawerPlacement) {
-          openTrackedOrder(restored.id);
-        }
-      }
       var detail=$("tracking-details"), row=detail && trackedOrders.find(o=>o.id===detail.dataset.id);
       if(row) {
         detail.textContent=trackingText(row);
@@ -4997,11 +5004,12 @@
         }
       }
     }
-    var active = trackedOrders.find(row=>row.mine && activeDelivery(row));
+    var active = relevantActiveOrder();
     var nextMessage = active ? active.vendor.name+" · "+(active.state==="waiting" ? waitingGuidance() : trackingText(active)) : "";
-    if (nextMessage !== dispatchMessage && nextMessage && !data.assignment) orderGuidance(nextMessage);
+    if (!nextMessage && $("sn-order-status").textContent===dispatchMessage) orderGuidance("");
     dispatchMessage=nextMessage;
     paintDispatchOrders();
+    paintDeliveryAttention();
     var assignment = data.assignment;
     var waiting = (data.checkout || []).find(row => row.state === "accepted");
     if (waiting && !settlingDispatch.has(waiting.id)) {
@@ -5040,7 +5048,7 @@
         clearOfferCountdown(); pendingOffer=null; offerActiveId=job.id;
         paintActiveOfferCard(job,assignment.state);
         if (keepSelection) { hiddenOfferId=job.id; paintDrawerContent(); }
-        if (!keepSelection || orderRouteId===job.id) drawAcceptedRoute(job);
+        if (cityOn && (!keepSelection || orderRouteId===job.id)) drawAcceptedRoute(job);
       }
       dispatchView=key;
       updateDeliveryAttention();
@@ -5051,11 +5059,6 @@
     dispatchView="";
     updateDeliveryAttention();
     paintDispatchOrders();
-    var pickup=(data.checkout || []).find(row=>row.state==="pickup");
-    if (pickup && pickup.id !== dispatchPickup) {
-      dispatchPickup=pickup.id;
-      orderGuidance("No driver accepted. Confirm pickup from the vendor in the drawer.");
-    }
   }
   function enableDeliveryRole() {
     var roles=SNAuth.activeRoles();
@@ -5096,6 +5099,7 @@
     var status=$("sn-order-status");
     if (status.textContent!==message) status.textContent=message;
     $("sn-order-guidance").hidden=!message;
+    if (message && drawerH<=collapsedDrawerH()+8) fitPendingDrawer();
   }
   function waitingGuidance() {
     var steps=[];
@@ -5737,7 +5741,7 @@
   }
   function talk(raw, fromVoice) {
     var q = String(raw || "").trim();
-    if (!q) return;
+    if (!q || supportCommand(q,fromVoice)) return;
     if (aiPending) { showAI("Wait for SpaceNet AI to finish answering."); return; }
     aiPending = true;
     var conversation = hist.slice(-16);
@@ -6090,9 +6094,10 @@
     button.addEventListener("click", function () {
       if (!dialog.hidden) { resetMapDrawer(); setDrawerHeight(collapsedDrawerH()); return; }
       resetMapDrawer();
-      dialog.hidden=false;setDrawerHeight(offerDrawerH());dialog.scrollIntoView({block:"nearest"});
+      dialog.hidden=false;
       button.setAttribute("aria-expanded","true");
       renderDetails();
+      fitPendingDrawer(dialog);
       probeNetwork();
       refreshFleet();
       paintCrawlerState();
@@ -6172,6 +6177,19 @@
   var cancelDrawerCoast;
   var cityRadarRange = null, cityRadarCenter = null;
   function maxDrawerH() { return Math.max(collapsedDrawerH(), window.innerHeight - 64); }
+  function fitPendingDrawer(content) {
+    var limit=Math.max(collapsedDrawerH(),Math.min(390,Math.floor(innerHeight*.48)));
+    setDrawerHeight(limit);
+    var chrome=0;
+    for (var id of ["cli-drag","handle","search","sn-delivery-attention","sn-order-guidance"]) {
+      var element=$(id), height=element.getBoundingClientRect().height;
+      if (!height) continue;
+      var style=getComputedStyle(element);
+      chrome+=height+(parseFloat(style.marginTop)||0)+(parseFloat(style.marginBottom)||0);
+    }
+    var body=content ? Math.max(content.scrollHeight,content.getBoundingClientRect().height) : 0;
+    setDrawerHeight(Math.min(limit,Math.ceil(chrome+body+16)));
+  }
   function setDrawerHeight(h, dragging) {
     var d = $("drawer");
     if (!d) return;
@@ -7103,16 +7121,26 @@
       context:String(row.context || "").slice(0,240),kind:String(row.kind || "").slice(0,40)};
   }
   function readGlobeView() {
-    var defaults={borders:true,labels:true,grid:false,news:false,sweep:false,saved:true};
+    var defaults={borders:true,labels:true,grid:false,news:true,sweep:true,saved:true};
     var stored;
     try { stored=JSON.parse(localStorage.getItem("sn:globe-view")) || {}; } catch { stored={}; }
     for (var key of Object.keys(defaults)) {
       if (typeof stored.layers?.[key]==="boolean") defaults[key]=stored.layers[key];
     }
-    return {layers:defaults,places:Array.isArray(stored.places) ? stored.places.map(normalizeGlobePlace).filter(Boolean).slice(0,100) : [],
+    return {layers:defaults,rotation:stored.rotation==="normal" ? "normal" : "device",
+      places:Array.isArray(stored.places) ? stored.places.map(normalizeGlobePlace).filter(Boolean).slice(0,100) : [],
       topics:Array.isArray(stored.topics) ? stored.topics.filter(q=>typeof q==="string" && q.trim() && q.length<=100).slice(0,100) : []};
   }
   var globeView=readGlobeView(), globePlaceResults=[], globePreview=null, globeInspected=null, globePinElements=[];
+  function syncGlobeRotation() {
+    var seconds=globeMotionPreference.matches && globeView.rotation==="device" ? SIDEREAL_DAY_S : 300;
+    if (seconds===globeDaySeconds) return;
+    earthStartPhase=earthSpin();
+    earthOpenTime=performance.now();
+    globeDaySeconds=seconds;
+  }
+  syncGlobeRotation();
+  globeMotionPreference.addEventListener?.("change",syncGlobeRotation);
   function globalViewActive() { return tierI===2 && !cityOn && !regionLevel; }
   function saveGlobeView() {
     try {localStorage.setItem("sn:globe-view",JSON.stringify(globeView));return true;}
@@ -7149,8 +7177,18 @@
       '<fieldset class="globe-layer-options"><legend>Show on globe</legend>'+
       Object.entries(globeLayers).map(([id,label])=>'<label><input type="checkbox" value="'+id+'"'+
         (globeView.layers[id] ? " checked" : "")+'> '+label+'</label>').join("")+'</fieldset>'+
+      '<label class="globe-rotation-option">Globe rotation <select id="sn-globe-rotation">'+
+      '<option value="device">Device setting</option><option value="normal">Normal speed</option></select></label>'+
       '<details class="globe-saved" open><summary>Saved places and topics</summary><div id="sn-globe-saved"></div></details>');
+    drawerBeforePlacement={height:collapsedDrawerH(),scroll:0};
     var form=$("sn-globe-search"), revision=0;
+    var rotation=$("sn-globe-rotation");
+    rotation.value=globeView.rotation;
+    rotation.onchange=function() {
+      globeView.rotation=rotation.value==="normal" ? "normal" : "device";
+      syncGlobeRotation();
+      globeFeedback(saveGlobeView() ? "" : "Rotation speed is available for this visit.");
+    };
     globePlaceResults=[];
     paintSavedGlobeItems();
     $("sheet").querySelector(".globe-layer-options").onchange=function(event) {
@@ -7287,16 +7325,16 @@
       form.__sn = true;
       form.addEventListener("submit", function (e) {
         e.preventDefault();
+        var command=String(inp.value || "").trim();
+        inp.value="";
+        if (supportCommand(command,false)) return;
         if (aiPending) { showAI("Wait for SpaceNet AI to finish answering."); return; }
-        var v = inp && inp.value;
-        if (inp) inp.value = "";
-        var command=String(v || "").trim();
         var newsCommand=command.match(/^\/?news(?:\s+|:\s*)(.+)$/i);
         if (newsCommand) { researchNews(newsCommand[1]); return; }
         switch(command.toLowerCase().replace(/^\//,"")) {
           case "": break;
           case "help": case "commands":
-            showDrawerPlacement("Crawler and system commands","<p>Scan nearby · Menu · Orders · News · Home</p><p>Enter a vendor name or product to search.</p>");break;
+            showDrawerPlacement("Crawler and system commands","<p>Scan nearby · Menu · Orders · News · Home · System status · Support</p><p>Enter a vendor name or product to search.</p>");break;
           case "scan": case "scan nearby": case "scan nearby shops": case "scan shops": case "nearby":
             scanNearbyShops(); break;
           case "menu": if(vendor) openVendor(vendor); else showDrawerPlacement("Menu","<p>Select a vendor on the map.</p>");break;
@@ -8086,12 +8124,6 @@
           hunt(sug.name);
         }
       }
-      if (act === "support-peer-hint") {
-        setSupport(false);
-        openSheet("PEER MESSAGING",
-          '<p class="note">Tap a vendor, delivery driver, or client pin on the map → MESSAGE. That is the only channel for peer / order issues. AI Support is Cursor for product bugs only.</p>' +
-          '<button type="button" class="sheet-go primary" data-act="close">GOT IT</button>');
-      }
       if (act === "decline") { declineOffer(id || offerActiveId); }
       if (act === "accept") { acceptOffer(id || offerActiveId); }
       if (act === "hop") {
@@ -8144,6 +8176,7 @@
       if (act === "open-order") resumeCheckout();
       if (act === "back-vendor") renderVendorShop();
       if (act === "pay-avc") payCartAvc();
+      if (act === "resume-saved-checkout") continueRecoveredCheckout();
       if (act === "topup") {
         var eurEl = $("sn-add-eur");
         topUp(t.getAttribute("data-rail") || "paypal",eurEl?.value,t);
@@ -8227,9 +8260,7 @@
         persistListing({ id: "g" + Date.now().toString(36), kind: "post", name: title, lat: listPt.lat, lng: listPt.lng, place: listAlt });
         closeSheet();
       }
-      if (act === "support-send") { var ta = $("sn-support-matter"); sendSupport(ta && ta.value, false); }
-      if (act === "support-mic") listenSupport();
-      if (act === "support-close") setSupport(false);
+      if (act === "request-support") openSupportRequest();
       if (act === "cv") confirmJob(id, "vendor");
       if (act === "cd") confirmJob(id, "driver");
       if (act === "cc") confirmJob(id, "client");
@@ -8629,21 +8660,22 @@
       if (!account()) { openAccount(); return; }
       openDrawer("Support",'<div id="map-support-results"><p role="status">Loading support requests…</p></div>');
       var root = document.getElementById("map-support-results"), me = account();
-      var reply = await request({ kind:"map-support-list" });
+      var [reply, roles] = await Promise.all([request({ kind:"map-support-list" }),request({ kind:"map-role-list" })]);
       if (!root?.isConnected || me !== account()) return;
       if (!reply?.ok) { root.textContent = "Support is unavailable. Try again."; return; }
-      root.innerHTML = '<form data-workspace-form="support"><label>Subject<input class="field" name="subject" minlength="5" maxlength="100" required></label>' +
-        '<label>How can we help?<textarea class="field" name="body" minlength="10" maxlength="1000" required></textarea></label>' +
-        '<button class="sheet-go primary">Request support</button><p role="status"></p></form>' +
+      root.supportCases=roles?.owner===true ? reply.cases : [];
+      root.innerHTML = '<button class="sheet-go primary" data-act="request-support">Request support</button>' +
+        (roles?.owner===true ? button("System status","support-status") : "") +
         '<h3>' + (reply.staff ? "Support queue" : "Your support requests") + '</h3>' +
         (reply.cases.map(function (row) {
           var peer = row.requester === me ? row.agent : row.requester;
           return '<article class="profile-entry"><b>' + escape(row.subject) + '</b><p>' + escape(row.body) +
-            '</p><p class="note">' + escape(row.state + " · " + formatDate(row.created_at)) + '</p>' +
-            (reply.staff && row.state === "open" && row.requester !== me ? button("Accept request","support-claim",row.id) : "") +
+            '</p><p class="note">' + escape(row.state + " · " + formatDate(row.created_at) + (row.requester ? "" : " · Guest")) + '</p>' +
+            (reply.staff && row.state === "open" && row.requester && row.requester !== me ? button("Accept request","support-claim",row.id) : "") +
             (row.agent && peer && (row.requester === me || row.agent === me) ?
               button("Open request","support-peer",JSON.stringify({peer,label:row.subject})) : "") +
-            (row.state !== "closed" && (row.requester === me || row.agent === me) ? button("Close request","support-close",row.id) : "") +
+            (row.state !== "closed" && (row.requester === me || row.agent === me || roles?.owner===true) ? button("Close request","support-close",row.id) : "") +
+            (roles?.owner===true ? button("Copy for Codex","support-copy",row.id)+'<p class="note" role="status"></p>' : "") +
             '</article>';
         }).join("") || "<p>No support requests.</p>");
     }
@@ -8743,10 +8775,7 @@
         }
         if (action === "accounts") { adminActivity({ account_query: fields.query }); return; }
         var reply;
-        if (action === "support") {
-          reply = await request({ kind:"map-support-request", ...fields });
-          if (reply?.ok && form.isConnected) { supportDesk(); return; }
-        } else if (action === "role") {
+        if (action === "role") {
           reply = await request({ kind: "map-role-request", role: form.dataset.value, ...fields });
           if (reply?.ok && form.isConnected) {
             roleState = null;
@@ -8833,6 +8862,18 @@
       } else if (action === "support-peer") {
         var thread = JSON.parse(value);
         openPeer({peer:thread.peer},thread.label,button("Back to Support","support-desk"));
+      } else if (action === "support-status") systemStatus();
+      else if (action === "support-copy") {
+        var row=$("map-support-results")?.supportCases.find(row=>row.id===value);
+        if (!row) return;
+        var receipt=control.parentElement.querySelector('[role="status"]');
+        try {
+          await navigator.clipboard.writeText([
+            "Astranov.eu support request "+row.id, row.subject, row.body,
+            "Reported "+formatDate(row.created_at)
+          ].join("\n"));
+          receipt.textContent="Copied. Paste the report in your Codex chat.";
+        } catch (error) { receipt.textContent="Clipboard access is unavailable."; }
       } else if (action === "support-desk") supportDesk();
       else if (action === "approve-correction") {
         control.disabled = true;
@@ -9018,12 +9059,17 @@
     });
   }
   async function checkAutomaticUpdate() {
-    if (!runningInstalled() || document.hidden || !navigator.onLine || homeUpdating) return;
+    if (document.hidden || !navigator.onLine || homeUpdating || drawerHome) return;
     var version=await fetchJson("/api/version",{cache:"no-store",signal:AbortSignal.timeout(6500)});
     if (/^\d{4,}$/.test(version?.latest) && Number(version.latest)>Number(VER)) deferredBuild=version.latest;
     if (!deferredBuild) return;
-    if (testSubmitting || paypalReturnPending || pickingDestination || drawerPointPicker || offerActiveId ||
+    if (testSubmitting || paypalReturnPending || pickingDestination || drawerPointPicker || pendingOffer ||
+        aiPending || $("q").value.trim() || $("mic").getAttribute("aria-pressed")==="true" ||
         $("sn-sheet").classList.contains("on") || document.querySelector("#sheet form, #sn-drawer-context form, #sn-map-call:not([hidden])")) return;
+    try {
+      if (sessionStorage.getItem("sn:last-update-attempt")===deferredBuild) return;
+      sessionStorage.setItem("sn:last-update-attempt",deferredBuild);
+    } catch {}
     homeVersion=deferredBuild;
     location.reload();
   }
@@ -9247,7 +9293,7 @@
     if (navigator.serviceWorker) {
       try { navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(function () {}); } catch (e) {}
     }
-    window.__SN_4490 = true;
+    window.__SN_4492 = true;
     window.SN = {
       talk: talk, say: say, cam: cam,
       getMap: function () { return map; },
@@ -9313,7 +9359,7 @@
       clearRoute();
       inspectedOrder=null;
       recoveredAccount="";
-      restoredOrderAccount="";
+      recoveredCheckout=null;
       paintPower();
       trackedOrders=[];trackingAccount="";dispatchMessage="";dispatchConnectionFailed=false;dispatchView="";
       deliveryAttention=[];paintDeliveryAttention();orderGuidance("");

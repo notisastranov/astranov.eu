@@ -8,8 +8,8 @@
       "headers": [
         {"key": "Cache-Control", "value": "no-store, no-cache, must-revalidate"},
         {"key": "Pragma", "value": "no-cache"},
-        {"key": "X-Astranov-Build", "value": "4490"},
-        {"key": "X-Astranov-Ship", "value": "4490-chrome"}
+        {"key": "X-Astranov-Build", "value": "4492"},
+        {"key": "X-Astranov-Ship", "value": "4492-startup-support"}
       ]
     },
     {
@@ -17,8 +17,8 @@
       "headers": [
         {"key": "Cache-Control", "value": "no-store, no-cache, must-revalidate"},
         {"key": "Pragma", "value": "no-cache"},
-        {"key": "X-Astranov-Build", "value": "4490"},
-        {"key": "X-Astranov-Ship", "value": "4490-chrome"}
+        {"key": "X-Astranov-Build", "value": "4492"},
+        {"key": "X-Astranov-Ship", "value": "4492-startup-support"}
       ]
     },
     {
@@ -72,6 +72,7 @@
     {"source": "/index.html", "has": [{"type": "host", "value": "www.astranov.eu"}], "destination": "/index.html"},
     {"source": "/api/ai/pricing", "destination": "/api/ai"},
     {"source": "/api/paypal/config", "destination": "/api/paypal"},
+    {"source": "/api/support/open", "destination": "/api/support"},
     {"source": "/datanet", "destination": "/datanet/index.html"},
     {"source": "/datanet/", "destination": "/datanet/index.html"},
     {"source": "/servernet", "destination": "/servernet/index.html"},
