@@ -4,13 +4,13 @@
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no"/>
 <title>Astranov SpaceNet</title>
-<meta name="astranov-build" content="4491"/>
+<meta name="astranov-build" content="4492"/>
 <meta name="theme-color" content="#02040a"/>
 <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate"/>
 <link rel="manifest" href="/manifest.webmanifest"/>
 <link rel="apple-touch-icon" href="/apple-touch-icon.png"/>
 <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png"/>
-<link rel="stylesheet" href="/js/vendor/leaflet.css?v=4491"/>
+<link rel="stylesheet" href="/js/vendor/leaflet.css?v=4492"/>
 <style>
 :root{
   --bg:#02040a; --fg:#e8fbff; --muted:#8ec8d8; --accent:#4df0ff;
@@ -107,7 +107,7 @@ button{cursor:pointer}
 #sn-power.off{border-color:#ff3b3b;background:#c41414;color:#fff;box-shadow:0 0 8px rgba(255,60,60,.35);animation:none}
 #sn-order-guidance{flex:none;max-height:12dvh;overflow:auto;margin:2px 12px;padding:6px 0;color:#b8e9ff;font:600 13px/1.35 system-ui}
 #sn-order-guidance[hidden],#drawer:not(.open) #sn-order-guidance{display:none}
-#sn-delivery-attention{flex:none;min-height:30px;margin:0 10px;padding:4px 10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border:1px solid #e7b560;border-radius:8px;background:#352202;color:#fff3c2;text-align:left;font:750 13px/1.3 system-ui;box-shadow:0 0 8px #feba4860}
+#sn-delivery-attention{flex:none;min-height:30px;margin:0 10px;padding:4px 10px;overflow-wrap:anywhere;border:1px solid #e7b560;border-radius:8px;background:#352202;color:#fff3c2;text-align:left;font:750 13px/1.3 system-ui;box-shadow:0 0 8px #feba4860}
 #sn-delivery-attention span{display:inline-block}
 #sn-delivery-attention[hidden]{display:none}
 #drawer.delivery-pending{border-top-color:#ffc866;box-shadow:0 -3px 18px #f9ba4266}
@@ -447,14 +447,14 @@ textarea.field,#sn-support-matter{min-height:88px}
 #sn-resources{
   justify-self:stretch;min-width:0;width:100%;box-sizing:border-box;height:50px;background:#04101c;
   border:1px solid rgba(77,240,255,.55);border-radius:7px;padding:1px 2px;display:grid;
-  grid-template-columns:max-content minmax(0,1fr);align-items:stretch;gap:3px;
+  grid-template-columns:max-content minmax(0,1fr);grid-template-rows:minmax(0,1fr);align-items:stretch;gap:3px;overflow:hidden;
 }
 #sn-resource-legend{display:grid;grid-template-rows:repeat(4,1fr);align-items:center;font:800 11px/1 system-ui;letter-spacing:.02em;text-align:left;color:#d8f9ff}
 #sn-resource-legend span:nth-child(1){color:#70e5ff}
 #sn-resource-legend span:nth-child(2){color:#57aaff}
 #sn-resource-legend span:nth-child(3){color:#a1aaff}
 #sn-resource-legend span:nth-child(4){color:#a5eaff}
-#sn-resources canvas{display:block;width:100%;height:100%}
+#sn-resources canvas{display:block;width:100%;height:100%;min-height:0;min-width:0}
 .picking-workspace-point,.picking-workspace-point .leaflet-interactive{cursor:crosshair}
 .map-chat-controls[hidden]{display:none}
 .map-chat-controls button,.map-order-peers button{margin:3px 5px 3px 0}
@@ -790,10 +790,10 @@ textarea.field,#sn-support-matter{min-height:88px}
 <div id="toast" role="status"></div>
 <div id="line" role="status"></div>
 
-<script src="/js/vendor/leaflet.js?v=4491"></script>
-<script src="/js/spacenet/partners/types.js?v=4491"></script>
-<script src="/js/spacenet/partners/client.js?v=4491"></script>
-<script src="/js/spacenet/app.js?v=4491"></script>
-<script src="/js/spacenet/auth.js?v=4491"></script>
+<script src="/js/vendor/leaflet.js?v=4492"></script>
+<script src="/js/spacenet/partners/types.js?v=4492"></script>
+<script src="/js/spacenet/partners/client.js?v=4492"></script>
+<script src="/js/spacenet/app.js?v=4492"></script>
+<script src="/js/spacenet/auth.js?v=4492"></script>
 </body>
 </html>
