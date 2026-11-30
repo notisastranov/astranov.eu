@@ -32,6 +32,7 @@ const handlers = {
   "profile-orders": require("../lib/http/profile-orders"),
   "vendor-offers": require("../lib/http/vendor-offers"),
   "vendor-menu": require("../lib/http/vendor-menu"),
+  "vendor-claims": require("../lib/http/vendor-claims"),
   "stripe/create-checkout": require("../lib/http/stripe/create-checkout"),
   "revolut/create-order": require("../lib/http/revolut/create-order"),
 };

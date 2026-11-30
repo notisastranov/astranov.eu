@@ -4,13 +4,13 @@
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no"/>
 <title>Astranov SpaceNet</title>
-<meta name="astranov-build" content="4492"/>
+<meta name="astranov-build" content="4494"/>
 <meta name="theme-color" content="#02040a"/>
 <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate"/>
 <link rel="manifest" href="/manifest.webmanifest"/>
 <link rel="apple-touch-icon" href="/apple-touch-icon.png"/>
 <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png"/>
-<link rel="stylesheet" href="/js/vendor/leaflet.css?v=4492"/>
+<link rel="stylesheet" href="/js/vendor/leaflet.css?v=4494"/>
 <style>
 :root{
   --bg:#02040a; --fg:#e8fbff; --muted:#8ec8d8; --accent:#4df0ff;
@@ -43,9 +43,9 @@ button{cursor:pointer}
 }
 #top button{pointer-events:auto}
 .top-controls{display:flex;gap:4px;align-items:center;min-width:0}
-#top :is(#sn-burger,#sn-radar){flex:none}
+#top #sn-burger{flex:none}
 #top #sn-resources{flex:1;min-width:0}
-#top #sn-money{margin-left:auto}
+#top #sn-money{flex:0 1 auto;min-width:0;max-width:calc(100% - var(--ctrl) - 4px)}
 #top #sn-money .tgt{min-width:0;overflow:hidden;text-overflow:ellipsis}
 #sn-burger{
   width:var(--ctrl);height:var(--ctrl);border-radius:10px;border:1px solid rgba(77,240,255,.7);
@@ -107,15 +107,17 @@ button{cursor:pointer}
 #sn-power.off{border-color:#ff3b3b;background:#c41414;color:#fff;box-shadow:0 0 8px rgba(255,60,60,.35);animation:none}
 #sn-order-guidance{flex:none;max-height:12dvh;overflow:auto;margin:2px 12px;padding:6px 0;color:#b8e9ff;font:600 13px/1.35 system-ui}
 #sn-order-guidance[hidden],#drawer:not(.open) #sn-order-guidance{display:none}
-#sn-delivery-attention{flex:none;min-height:30px;margin:0 10px;padding:4px 10px;overflow-wrap:anywhere;border:1px solid #e7b560;border-radius:8px;background:#352202;color:#fff3c2;text-align:left;font:750 13px/1.3 system-ui;box-shadow:0 0 8px #feba4860}
+#sn-system-notice{flex:none;margin:3px 10px;padding:5px 10px;border:1px solid #44768b;border-radius:8px;background:#0a2232;color:#d5f4ff;text-align:left;font:650 13px/1.3 system-ui;overflow-wrap:anywhere}
+#sn-system-notice[hidden],#drawer:not(.open) #sn-system-notice{display:none}
+#sn-delivery-attention{flex:none;min-height:30px;margin:0 10px;padding:4px 10px;overflow-wrap:anywhere;border:1px solid #5eafff;border-radius:8px;background:#091c3e;color:#e1f1ff;text-align:left;font:750 13px/1.3 system-ui;box-shadow:0 0 8px #358cff80}
 #sn-delivery-attention span{display:inline-block}
 #sn-delivery-attention[hidden]{display:none}
-#drawer.delivery-pending{border-top-color:#ffc866;box-shadow:0 -3px 18px #f9ba4266}
-#drawer.delivery-pending #handle::before{height:3px;background:#ffe099;box-shadow:0 0 8px #ffc76d}
+#drawer.delivery-pending{border-top-color:#64b5ff;box-shadow:0 -3px 18px #318cff80}
+#drawer.delivery-pending #handle::before{height:3px;background:#9bd2ff;box-shadow:0 0 8px #459cff}
 body.delivery-flash::after{content:"";position:fixed;inset:0;z-index:85;pointer-events:none;box-shadow:inset 0 0 65px 12px #58e2ff;animation:delivery-flash .75s ease-out both}
 @keyframes delivery-flash{from{opacity:.85}to{opacity:0}}
 @keyframes pending-delivery{to{translate:0 -2px;box-shadow:0 0 16px #ffc86d}}
-@keyframes pending-glow{to{box-shadow:0 0 16px #ffc86d}}
+@keyframes pending-glow{to{box-shadow:0 0 16px #459cff}}
 @media(prefers-reduced-motion:no-preference){
   #sn-delivery-attention{animation:pending-glow 1.15s ease-in-out infinite alternate}
   #sn-delivery-attention span,#drawer.delivery-pending #handle::before{animation:notice-hop 1.15s ease-in-out infinite alternate}
@@ -186,7 +188,7 @@ body.delivery-flash::after{content:"";position:fixed;inset:0;z-index:85;pointer-
 .sn-ai-status{margin:0 0 8px;color:var(--muted);font-size:12px}
 
 .radar-face{position:relative;overflow:hidden;border:1px solid #387382;border-radius:50%;background:#061626;box-shadow:inset 0 0 12px #4df0ff27}
-#sn-radar{width:var(--ctrl);height:var(--ctrl);padding:0}
+#sn-radar{flex:1 1 0;min-width:var(--ctrl);height:var(--ctrl);padding:0;border-radius:10px}
 #sn-radar[aria-expanded="true"]{border-color:#88eeff;box-shadow:0 0 12px #4df0ff55}
 #radar-display{width:92px;height:92px}
 .radar-scan{display:grid;grid-template-columns:auto minmax(0,1fr);gap:12px;align-items:center}
@@ -220,14 +222,21 @@ body.delivery-flash::after{content:"";position:fixed;inset:0;z-index:85;pointer-
     conic-gradient(from 0deg,transparent 0 72%,rgba(77,240,255,.55) 100%);
   animation:sn-sweep 2.8s linear infinite;
 }
-#sn-radar.locked{border-color:#aaffc1;box-shadow:0 0 10px rgba(125,255,154,.72)}
+@property --sn-radar-angle{syntax:"<angle>";initial-value:0deg;inherits:false}
+#sn-radar .radar-sweep{border-radius:0;background:
+  repeating-radial-gradient(ellipse at center,transparent 0 21%,#579eff2e 23% 24%,transparent 26% 44%),
+  conic-gradient(from var(--sn-radar-angle,0deg),transparent 0 75%,#4c99ffa6 100%);
+  animation:sn-wide-sweep 2.8s linear infinite}
+#sn-radar .radar-blips{border-radius:0}
+#sn-radar.locked{border-color:#78bbff;box-shadow:0 0 10px #438effb8}
 #sn-radar.locked .radar-sweep{animation-play-state:paused}
 #sn-radar-status{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden;white-space:nowrap}
 .radar-blips{position:absolute;inset:0;border-radius:50%;overflow:hidden;z-index:1}
 .radar-blips i{position:absolute;width:4px;height:4px;margin:-2px;opacity:.9}
 #radar-display .radar-blips i{width:6px;height:6px;margin:-3px}
 @keyframes sn-sweep{to{transform:rotate(360deg)}}
-@media (prefers-reduced-motion:reduce){.radar-sweep{animation:none}}
+@keyframes sn-wide-sweep{to{--sn-radar-angle:360deg}}
+@media (prefers-reduced-motion:reduce){.radar-sweep,#sn-radar .radar-sweep{animation:none}}
 
 #menu{
   position:fixed;z-index:55;left:var(--safe-l);
@@ -509,7 +518,7 @@ textarea.field,#sn-support-matter{min-height:88px}
 .sn-rail output{font:750 10px system-ui}
 .sn-rail input{writing-mode:vertical-lr;direction:rtl;width:20px;flex:1;min-height:28px;accent-color:#58e7ff;touch-action:none}
 #sn-install-entry{flex:none;align-items:center;gap:5px;margin:0 10px;display:flex}
-#sn-install-entry[hidden],#drawer:not(.open) #sn-install-entry,#drawer:has(#sheet:not(:empty),#sn-sheet.on,#sn-support-sheet.on,#sn-map-call:not([hidden]),#sn-delivery-attention:not([hidden]),#sn-order-guidance:not([hidden]),#active-offer-section:not([hidden]),#radar-section:not([hidden])) #sn-install-entry{display:none}
+#sn-install-entry[hidden],#drawer:not(.open) #sn-install-entry,#drawer:has(#sheet:not(:empty),#sn-sheet.on,#sn-support-sheet.on,#sn-map-call:not([hidden]),#sn-delivery-attention:not([hidden]),#sn-order-guidance:not([hidden]),#sn-system-notice:not([hidden]),#active-offer-section:not([hidden]),#radar-section:not([hidden])) #sn-install-entry{display:none}
 #sn-install-entry .home-update-button{width:auto;min-height:36px;white-space:nowrap;padding:5px 10px;font-size:12px}
 .fleet-map-pin{box-sizing:border-box;width:24px;height:24px;border-radius:50%;display:grid!important;place-items:center;background:#081b2d;color:#fff;border:2px solid #51aaff;box-shadow:0 0 9px #388dff;font-size:13px;line-height:1;overflow:hidden}
 .fleet-map-pin.fleet-partner,.fleet-map-pin.fleet-guest{border-color:#ff5d68;box-shadow:0 0 8px #ff4d63}
@@ -546,8 +555,8 @@ textarea.field,#sn-support-matter{min-height:88px}
 #sn-news.news-global .news-tile img{width:31px;height:23px}
 .news-tile{isolation:isolate}
 .news-tile img + span::before{content:"▶ ";color:#8af4ff}
-.news-pin.radar-hit .news-line{background:#aaffc1;box-shadow:0 0 6px #7dff9a}
-.news-pin.radar-hit .news-tile{border-color:#aaffc1;box-shadow:0 0 8px #7dff9a}
+.news-pin.radar-hit .news-line{background:#84c5ff;box-shadow:0 0 6px #478dff}
+.news-pin.radar-hit .news-tile{border-color:#84c5ff;box-shadow:0 0 8px #478dff}
 #sn-news #sn-news-desk-open{width:var(--ctrl);height:var(--ctrl);min-height:0;padding:0;border-radius:10px;font-size:18px;display:grid;place-items:center;position:absolute;right:var(--safe-r);top:calc(var(--safe-t) + var(--top-row) + var(--ctrl) + 16px);pointer-events:auto;margin:0}
 .news-tile .moving-preview{position:absolute;pointer-events:none;border:0;width:240px;height:200px;transform:scale(.13);transform-origin:top left;left:3px;top:5px}
 .news-desk-tabs{display:flex;flex-wrap:wrap;gap:4px;padding:0 8px}
@@ -729,6 +738,7 @@ textarea.field,#sn-support-matter{min-height:88px}
     <button type="button" id="dictate" aria-label="Dictate into search">🎤</button>
   </form>
   <aside id="sn-order-guidance" hidden><span role="status" id="sn-order-status"></span></aside>
+  <button type="button" id="sn-system-notice" data-act="system-status" aria-controls="sheet" hidden></button>
   <aside id="sn-map-call" hidden aria-label="SpaceNet call"><p role="status"></p><video hidden autoplay playsinline></video><audio autoplay></audio><div class="map-call-actions"></div></aside>
   <aside id="sn-install-entry" hidden aria-label="Install SpaceNet">
     <button type="button" class="home-update-button" data-act="home-install">Install SpaceNet · AV€</button>
@@ -790,10 +800,10 @@ textarea.field,#sn-support-matter{min-height:88px}
 <div id="toast" role="status"></div>
 <div id="line" role="status"></div>
 
-<script src="/js/vendor/leaflet.js?v=4492"></script>
-<script src="/js/spacenet/partners/types.js?v=4492"></script>
-<script src="/js/spacenet/partners/client.js?v=4492"></script>
-<script src="/js/spacenet/app.js?v=4492"></script>
-<script src="/js/spacenet/auth.js?v=4492"></script>
+<script src="/js/vendor/leaflet.js?v=4494"></script>
+<script src="/js/spacenet/partners/types.js?v=4494"></script>
+<script src="/js/spacenet/partners/client.js?v=4494"></script>
+<script src="/js/spacenet/app.js?v=4494"></script>
+<script src="/js/spacenet/auth.js?v=4494"></script>
 </body>
 </html>

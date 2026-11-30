@@ -1,5 +1,5 @@
 /*
- * SpaceNet 4492
+ * SpaceNet 4494
  *
  * Astranov Script is the project's name for this stack:
  * - JavaScript for the SpaceNet browser app and Node.js API handlers.
@@ -11,7 +11,7 @@
  */
 (function () {
   "use strict";
-  var VER = "4492";
+  var VER = "4494";
   var INTRO_MS = 13000;
   var LAND = [], BORDERS = [];
   function unpackLines(pack) {
@@ -39,9 +39,13 @@
         pen = true;
       });
     });
-    ctx.strokeStyle = "rgba(126,233,255,.78)";
+    ctx.save();
+    ctx.strokeStyle = "rgba(105,177,255,.87)";
+    ctx.shadowColor = "#307aff";
+    ctx.shadowBlur = 3;
     ctx.lineWidth = 1.15;
     ctx.stroke();
+    ctx.restore();
   }
   function unpackLand(pack) {
     var parts = String(pack || "").split(";");
@@ -210,6 +214,12 @@
   function walletMoney(cents) {
     return (cents/100).toLocaleString(undefined,{maximumFractionDigits:2});
   }
+  function walletBadge(cents) {
+    for (var [unit,suffix] of [[100000000,"M"],[100000,"K"]]) {
+      if (Math.abs(cents)>=unit && cents%unit===0) return String(cents/unit)+suffix;
+    }
+    return walletMoney(cents);
+  }
   function walletValue(account) {
     return account && walletReadAccount===account ? walletReadCents : null;
   }
@@ -356,14 +366,14 @@
     var balance=walletValue(checkoutAccount());
     var low=balance!==null && balance<lowWalletCents;
     btn.classList.toggle("wallet-low",low);
-    tgt.textContent=balance===null ? "Wallet" : walletMoney(balance)+" AV€";
-    btn.setAttribute("aria-label",tgt.textContent+(low?" · Add money":""));
+    tgt.textContent=balance===null ? "Wallet" : walletBadge(balance)+" AV€";
+    btn.setAttribute("aria-label",(balance===null ? "Wallet" : walletMoney(balance)+" AV€")+(low?" · Add money":""));
   }
   function signed() {
     try {
       if (window.SNAuth && SNAuth.user) {
         var u = SNAuth.user();
-        return !!(u && u.email);
+        return !!(u && (u.email || u.id && u.phoneConfirmed));
       }
     } catch (e) {}
     return false;
@@ -620,14 +630,16 @@
     var radar = globeRadar;
     ctx.save();
     if (radar.target) {
-      ctx.shadowColor = "#7dff9a";
+      ctx.shadowColor = "#3c87ff";
       ctx.shadowBlur = 13;
-      traceRadarMeridian(radar.longitude, "rgba(143,255,183,.96)", 2.4);
+      traceRadarMeridian(radar.longitude, "rgba(127,194,255,.98)", 2.4);
     } else {
+      ctx.shadowColor = "#307aff";
+      ctx.shadowBlur = 5;
       for (var trail = 3; trail > 0; trail--) {
-        traceRadarMeridian(radar.longitude - trail * 3, "rgba(120,230,255," + (.15 - trail * .035) + ")", 3);
+        traceRadarMeridian(radar.longitude - trail * 3, "rgba(83,158,255," + (.15 - trail * .035) + ")", 3);
       }
-      traceRadarMeridian(radar.longitude, "rgba(120,230,255,.87)", 1.6);
+      traceRadarMeridian(radar.longitude, "rgba(105,177,255,.92)", 1.6);
     }
     ctx.restore();
   }
@@ -658,14 +670,14 @@
     var point = project(target.lat, target.lng, cam);
     if (!point) return;
     ctx.save();
-    ctx.shadowColor = "#7dff9a";
+    ctx.shadowColor = "#3c87ff";
     ctx.shadowBlur = 12;
-    ctx.strokeStyle = "#aaffc1";
+    ctx.strokeStyle = "#84c5ff";
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.arc(point.x, point.y, 11, 0, Math.PI * 2);
     ctx.stroke();
-    ctx.fillStyle = "#d6ffe1";
+    ctx.fillStyle = "#d9efff";
     ctx.beginPath();
     ctx.arc(point.x, point.y, 4, 0, Math.PI * 2);
     ctx.fill();
@@ -960,9 +972,9 @@
     if (!target.country) return;
     var pulse = reduceRadarMotion.matches ? 1 : .6 + .4 * Math.sin((now - globeRadar.until + radarHoldMs) * .009);
     ctx.save();
-    ctx.shadowColor = "#7dff9a";
+    ctx.shadowColor = "#3c87ff";
     ctx.shadowBlur = 5 + pulse * 10;
-    ctx.strokeStyle = "#9effb8";
+    ctx.strokeStyle = "#84c5ff";
     ctx.globalAlpha = Math.max(.35, pulse);
     ctx.lineWidth = 1.5 + pulse * 1.3;
     var yaw = cam.yaw + earthSpin(), cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch);
@@ -1750,22 +1762,25 @@
     }
     openGpsDrawer();
   }
-  var discoveredShops = [], websiteProfiles = new Map(), enrichmentRunning = false;
+  var discoveredShops = [], websiteProfiles = new Map(), websiteRetry = new Map(), enrichmentRunning = false;
   async function enrichVisibleShops() {
     if (enrichmentRunning) return;
     enrichmentRunning=true;
     try {
-      while (cityOn && map) {
-        var batch=discoveredShops.filter(shop=>shop.website && !shop.externalOrdering && map.getBounds().contains([shop.lat,shop.lng]) && !websiteProfiles.has(shop.id)).slice(0,2);
+      for (var round=0; round<4 && cityOn && map; round++) {
+        var batch=discoveredShops.filter(shop=>shop.website && !shop.externalOrdering && map.getBounds().contains([shop.lat,shop.lng]) &&
+          !websiteProfiles.has(shop.id) && !(websiteRetry.get(shop.id)>Date.now())).slice(0,2);
         if (!batch.length) break;
         await Promise.all(batch.map(async function(shop){
-          websiteProfiles.set(shop.id,{});
-          var data=await fetchJson("/api/vendor-menu?vendor="+encodeURIComponent(shop.id));
-          if (!data?.registered) return;
+          websiteRetry.set(shop.id,Date.now()+300000);
+          var data=await fetchJson("/api/vendor-menu?vendor="+encodeURIComponent(shop.id),{signal:AbortSignal.timeout(15000)});
+          if (!data?.found && !data?.registered) return;
           var profile={};
           if (data.items?.some(item=>!item.sample)) profile.menu=data.items;
           for (var key of ["logo","cover","messaging","email","phone","website","hours","streetAddress"]) if(data[key]) profile[key]=data[key];
+          if (!Object.keys(profile).length) return;
           websiteProfiles.set(shop.id,profile);
+          websiteRetry.delete(shop.id);
           var current=discoveredShops.find(row=>row.id===shop.id);
           if(current) Object.assign(current,profile);
           var marker=shopMarks.find(mark=>mark.options.vendorId===shop.id);
@@ -1860,8 +1875,7 @@
       if (saved.length) {
         try { localStorage.setItem(key,JSON.stringify({vendors:saved,checked:cached?.checked,attempted:cached?.attempted})); } catch {}
       }
-      if (!scanLabel && saved.length && cached?.checked > Date.now()-86400000) return;
-      if (!scanLabel && saved.length && cached?.attempted > Date.now()-900000) return;
+      if (!scanLabel && saved.length && Math.max(cached?.checked || 0,cached?.attempted || 0) > Date.now()-900000) return;
       vendorCrawlerState="Scanning…";
       paintCrawlerState();
       var fresh = await (liveRequest || fetchJson(url,{signal:AbortSignal.timeout(24000)}));
@@ -1881,7 +1895,9 @@
       fresh.vendors.forEach(row => {
         var previous = rows.get(row.id);
         var updates = Object.fromEntries(Object.entries(row).filter(([field,value]) => field !== "menu" && value != null && value !== ""));
-        rows.set(row.id, {...previous, ...updates, menu:previous?.menu?.length ? previous.menu : row.menu || []});
+        if (!previous?.corrected || row.corrected) {
+          rows.set(row.id, {...previous, ...updates, menu:row.menu?.some(item=>!item.sample) ? row.menu : previous?.menu || row.menu || []});
+        }
       });
       var vendors = Array.from(rows.values());
       try { localStorage.setItem(key,JSON.stringify({vendors,checked:fresh.cached ? cached?.checked : Date.now(),attempted:Date.now()})); } catch {}
@@ -1935,6 +1951,7 @@
       map.on("moveend", function () {
         if (!cityOn) return;
         discoverNearby(map.getCenter());
+        enrichVisibleShops();
         paintCityRadar();
         refreshFleetMap();
       });
@@ -2149,7 +2166,7 @@
     clearDrawerPlacement();
     paintDrawerContent();
     setDrawerHeight(previous ? previous.height : collapsedDrawerH());
-    if (drawerH<=collapsedDrawerH()+8 && (!$("sn-delivery-attention").hidden || !$("sn-order-guidance").hidden)) fitPendingDrawer();
+    if (drawerH<=collapsedDrawerH()+8 && (!$("sn-delivery-attention").hidden || !$("sn-order-guidance").hidden || !$("sn-system-notice").hidden)) fitPendingDrawer();
     $("sheet").scrollTop = previous ? previous.scroll : 0;
   }
   function listAt(pt) {
@@ -2798,6 +2815,17 @@
     var keys = (await caches.keys()).filter(function (key) { return /^sn-shell-/.test(key); });
     await Promise.all(keys.map(function (key) { return caches.delete(key); }));
     return keys.length;
+  }
+  async function refreshStartupShell() {
+    if (!navigator.onLine || !navigator.serviceWorker) return;
+    try {
+      var worker=await navigator.serviceWorker.register("/sw.js",{scope:"/"});
+      worker.update().catch(function () {});
+      if (window.caches) {
+        var keys=(await caches.keys()).filter(key=>/^sn-shell-\d+$/.test(key) && Number(key.slice(9))<Number(VER));
+        await Promise.all(keys.map(key=>caches.delete(key)));
+      }
+    } catch {}
   }
   async function hardReset() {
     if (homeUpdating) return;
@@ -3603,17 +3631,28 @@
       : checkoutAccount() ? (trackingAccount===checkoutAccount() ? "No active orders." : "Checking for active orders…")
       : "Sign in to see your orders.";
     var version="Build "+VER+" · "+(navigator.onLine ? "Online" : "Offline");
-    showDrawerPlacement("System status",'<p role="status">'+escHtml(version)+'</p><p>'+escHtml(delivery)+
-      '</p><p>Vendor crawler · '+escHtml(vendorCrawlerState)+'</p><p>News crawler · '+escHtml(newsCrawlerState)+'</p>'+
+    var offers=driverAvailable() ? (driverPosition() ? "Delivery offers on" : "Delivery offers on · waiting for a location")
+      : checkoutAccount() && SNAuth.activeRoles().driver ? "Delivery offers paused" : "";
+    showDrawerPlacement("System status",'<p role="status">'+escHtml(version)+'</p><p>'+escHtml(delivery)+'</p>'+
+      (offers ? '<p>'+escHtml(offers)+'</p>' : "")+
+      (layoutIssue ? '<p>Layout · '+escHtml(layoutIssue)+'</p>' : "")+
+      '<p>Vendor crawler · '+escHtml(vendorCrawlerState)+'</p><p>News crawler · '+escHtml(newsCrawlerState)+'</p>'+
       (order || alert ? '<button class="sheet-go" data-act="track-order" data-id="'+escHtml((alert || order).id)+'">Open order</button>' : "")+
+      (checkoutAccount() && dispatchConnectionFailed ? '<button class="sheet-go" data-act="retry-delivery">Retry delivery connection</button>' : "")+
+      (layoutIssue ? '<button class="sheet-go" data-act="repair-layout">Rescan layout</button>' : "")+
+      (claimMatches.length ? '<button class="sheet-go" data-act="claim-matches">Review possible business matches</button>' : "")+
       '<button class="sheet-go" data-act="request-support">Request support</button>',true);
     speakIfVoice(version+". "+delivery,fromVoice);
   }
   function supportCommand(command,fromVoice) {
-    if (/^\/?(?:system status|status|what(?:'s| is) happening|what(?:'s| is) wrong)[?.!]*$/i.test(command)) {
+    if (/^\/?(?:system status|delivery status|status|what(?:'s| is) happening|what(?:'s| is) wrong)[?.!]*$/i.test(command)) {
       systemStatus(fromVoice);
       return true;
     }
+    if (/^\/?retry delivery connection[?.!]*$/i.test(command)) { retryDeliveryConnection(fromVoice); return true; }
+    if (/^\/?(?:rescan|repair) layout[?.!]*$/i.test(command)) { repairLayout(); systemStatus(fromVoice); return true; }
+    if (/^\/?(?:my business|claim my business)[?.!]*$/i.test(command)) { openClaimMatches(true); return true; }
+    if (/^\/?(?:scan nearby|scan nearby shops)[?.!]*$/i.test(command)) { scanNearbyShops(); return true; }
     var match=command.match(/^\/?(support(?: request)?|(?:send|file) (?:a )?support request|report (?:a )?(?:bug|problem))(?=$|[ :.,!?])[\s:.,!?]*(.*)$/is);
     if (!match) return false;
     openSupportRequest(match[2],"SpaceNet support",fromVoice);
@@ -3980,12 +4019,9 @@
     if (map && isFinite(s.lat)) map.setView([s.lat, s.lng], 17);
     renderVendorShop();
     if (s.discovered || !s.registered && !s.menu?.length) fetchJson("/api/vendor-menu?vendor=" + encodeURIComponent(profileId(s)),{headers:authToken()?{Authorization:"Bearer "+authToken()}:{}}).then(function (data) {
-      if (!data || !data.registered || vendor !== s || !drawerProfile || drawerProfile.actor !== s) return;
+      if ((!data?.found && !data?.registered) || vendor !== s || !drawerProfile || drawerProfile.actor !== s) return;
       var items = Array.isArray(data.items) && (data.items.some(item=>!item.sample) || !s.menu?.length) ? data.items : s.menu;
-      if (Object.keys(cart.items).length && JSON.stringify(s.menu) !== JSON.stringify(items)) {
-        cart.items = {};
-        say("The vendor menu has loaded. Add items from the updated menu.");
-      }
+      var previousItems=vendorMenu(s);
       s.logo=data.logo || s.logo; s.cover=data.cover || s.cover; s.messaging=data.messaging || s.messaging;
       s.menuStored=data.stored;
       s.canEdit = data.canEdit;
@@ -3995,8 +4031,22 @@
       s.website = data.website || s.website;
       s.streetAddress = data.streetAddress || [data.address?.street,data.address?.housenumber,data.address?.city].filter(Boolean).join(" ") || s.streetAddress;
       s.hours = data.hours || s.hours;
-      s.registered = true;
+      s.registered = data.registered;
       s.menu = items;
+      if (Object.keys(cart.items).length) {
+        var updated=vendorMenu(s), quantities={}, removed=false;
+        for (var previous of previousItems) {
+          var count=cartQty(previous.i);
+          if (!count) continue;
+          var matches=updated.filter(item=>item.name===previous.name && item.price===previous.price &&
+            item.sample===previous.sample && itemAvailable(item));
+          if (matches.length!==1) { removed=true; continue; }
+          quantities[matches[0].i]=(quantities[matches[0].i] || 0)+count;
+        }
+        cart.items=quantities;
+        saveCheckoutDraft();
+        if (removed) orderGuidance("Some selected items changed. Review the updated menu before ordering.");
+      }
       renderVendorShop();
     });
     var ds = s && (s.vendor_type === "delivery_services" || s.kind === "delivery_services");
@@ -4827,6 +4877,7 @@
     if (deliveryAttention.length>1) label+=" · +"+(deliveryAttention.length-1);
     if (button.textContent!==label) button.firstElementChild.textContent=label;
     if (visible && wasHidden && (drawerH<=collapsedDrawerH()+8 || (!$("sn-install-entry").hidden && drawerH===120))) fitPendingDrawer();
+    paintSystemNotice();
   }
   function paintCustomerNotice() {
     var pending=deliveryAttention.some(item=>item.id===orderRouteId && item.phase==="deliver");
@@ -6165,6 +6216,107 @@
     }
     syncRadarHud();
   }
+  var layoutIssue="", layoutFrame=0;
+  function inspectLayout() {
+    var names={ "sn-burger":"Menu","sn-resources":"Resource monitor",logo:"Home","sn-radar":"Radar","sn-money":"Wallet" };
+    var controls=Object.keys(names).map(id=>({id,rect:$(id).getBoundingClientRect()})).filter(row=>row.rect.width && row.rect.height);
+    var issue=controls.find(({rect})=>rect.left < -2 || rect.right>innerWidth+2);
+    if (issue) return names[issue.id]+" extends beyond the display.";
+    for (var [i, first] of controls.entries()) for (var second of controls.slice(i+1)) {
+      var a=first.rect,b=second.rect;
+      if (Math.min(a.right,b.right)-Math.max(a.left,b.left)>2 && Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>2) {
+        return names[first.id]+" overlaps "+names[second.id]+".";
+      }
+    }
+    var graph=$("sn-spark").getBoundingClientRect(), frame=$("sn-resources").getBoundingClientRect();
+    return graph.bottom>frame.bottom+2 ? "The resource graph extends past its panel." : "";
+  }
+  function repairLayout() {
+    if (inspectLayout()) {
+      var graph=$("sn-spark"), frame=$("sn-resources");
+      if (graph.getBoundingClientRect().bottom>frame.getBoundingClientRect().bottom+2) {
+        graph.style.removeProperty("height");
+        graph.style.removeProperty("min-height");
+      }
+      layoutChrome();
+    }
+    layoutIssue=inspectLayout();
+    paintSystemNotice();
+  }
+  function scheduleLayoutCheck() {
+    if (layoutFrame) return;
+    layoutFrame=requestAnimationFrame(function () {
+      layoutFrame=0;
+      repairLayout();
+    });
+  }
+  async function retryDeliveryConnection(fromVoice) {
+    if (!checkoutAccount()) { systemStatus(fromVoice); return; }
+    nextDispatchPoll=0;
+    dispatchRecoveryAt=0;
+    transitionRecoveryAt=0;
+    await refreshDispatch();
+    systemStatus(fromVoice);
+  }
+  var claimAccount="",claimMatches=[],claimRevision=0;
+  function paintSystemNotice() {
+    var notice=$("sn-system-notice"), wasHidden=notice.hidden;
+    var matches=claimAccount===checkoutAccount() && claimMatches.length;
+    var label=!navigator.onLine ? "Offline. Pending work will resume after reconnecting."
+      : layoutIssue ? layoutIssue+" Open System status."
+      : matches && !relevantActiveOrder() && !pendingOffer ? "Review possible matches for your business." : "";
+    notice.hidden=!label;
+    notice.textContent=label;
+    notice.dataset.act=label && matches && navigator.onLine && !layoutIssue ? "claim-matches" : "system-status";
+    if (label && wasHidden && drawerH<=120 && !pickingDestination) fitPendingDrawer();
+  }
+  async function findClaimMatches(force) {
+    var account=checkoutAccount(), token=authToken();
+    if (!account || !token || (!force && claimAccount===account)) return;
+    var revision=++claimRevision;
+    claimAccount=account;
+    claimMatches=[];
+    var data=await fetchJson("/api/vendor-claims",{cache:"no-store",headers:{Authorization:"Bearer "+token},signal:AbortSignal.timeout(7000)});
+    if (account!==checkoutAccount() || claimAccount!==account || revision!==claimRevision) return;
+    if (Array.isArray(data?.vendors)) {
+      claimMatches=data.vendors.filter(row=>!recoveryRead("claim-request:"+row.id,account));
+    } else {
+      claimAccount="";
+    }
+    paintSystemNotice();
+  }
+  async function openClaimMatches(refresh) {
+    if (!checkoutAccount()) { needLogin("Sign in with your verified business email or phone."); return; }
+    if (refresh) {
+      showDrawerPlacement("Business listings",'<p id="claim-search-status" role="status">Checking your verified business contact…</p>',true);
+      await findClaimMatches(true);
+      if (!$("claim-search-status")) return;
+    }
+    var matches=claimMatches.map(row=>'<p>'+escHtml(row.name)+' <button class="sheet-go" data-act="claim-match" data-id="'+
+      escHtml(row.id)+'">Request ownership review</button></p>').join("");
+    showDrawerPlacement("Business listings",'<p class="note">'+(claimAccount ? (matches
+      ? "These unclaimed listings match a verified contact on your account. An owner reviews each request before access is granted."
+      : "No unclaimed listing matches your verified contact.")
+      : "Business lookup is unavailable. Try again.")+'</p>'+matches+'<p role="status" id="claim-search-status"></p>',true);
+  }
+  async function requestBusinessClaim(id,control) {
+    var account=checkoutAccount(), row=claimMatches.find(match=>match.id===id), status=$("claim-search-status");
+    if (!account || !row || !status || control.disabled) return;
+    control.disabled=true;
+    status.textContent="Sending request…";
+    var result=await listingAction({kind:"claim",vendor_ref:id,note:"Requested ownership review after matching a verified business contact."});
+    if (account!==checkoutAccount()) return;
+    if (result?.ok) {
+      recoveryWrite("claim-request:"+id,account,true);
+      claimMatches=claimMatches.filter(match=>match.id!==id);
+      paintSystemNotice();
+      control.hidden=true;
+      status.textContent="Ownership review requested for "+row.name+".";
+    } else {
+      control.disabled=false;
+      status.textContent="Could not send the request. Try again.";
+    }
+  }
   var layoutKey = "";
   function maybeLayout() {
     var key = (intro ? "1" : "0") + ":" + window.innerWidth + "x" + window.innerHeight;
@@ -6181,7 +6333,7 @@
     var limit=Math.max(collapsedDrawerH(),Math.min(390,Math.floor(innerHeight*.48)));
     setDrawerHeight(limit);
     var chrome=0;
-    for (var id of ["cli-drag","handle","search","sn-delivery-attention","sn-order-guidance"]) {
+    for (var id of ["cli-drag","handle","search","sn-delivery-attention","sn-order-guidance","sn-system-notice"]) {
       var element=$(id), height=element.getBoundingClientRect().height;
       if (!height) continue;
       var style=getComputedStyle(element);
@@ -7334,7 +7486,7 @@
         switch(command.toLowerCase().replace(/^\//,"")) {
           case "": break;
           case "help": case "commands":
-            showDrawerPlacement("Crawler and system commands","<p>Scan nearby · Menu · Orders · News · Home · System status · Support</p><p>Enter a vendor name or product to search.</p>");break;
+            showDrawerPlacement("Crawler and system commands","<p>Scan nearby · Menu · Orders · News · Home · System status · My business · Support</p><p>Enter a vendor name or product to search.</p>");break;
           case "scan": case "scan nearby": case "scan nearby shops": case "scan shops": case "nearby":
             scanNearbyShops(); break;
           case "menu": if(vendor) openVendor(vendor); else showDrawerPlacement("Menu","<p>Select a vendor on the map.</p>");break;
@@ -8261,6 +8413,11 @@
         closeSheet();
       }
       if (act === "request-support") openSupportRequest();
+      if (act === "system-status") systemStatus();
+      if (act === "repair-layout") { repairLayout(); systemStatus(); }
+      if (act === "retry-delivery") retryDeliveryConnection();
+      if (act === "claim-matches") openClaimMatches(false);
+      if (act === "claim-match") requestBusinessClaim(id,t);
       if (act === "cv") confirmJob(id, "vendor");
       if (act === "cd") confirmJob(id, "driver");
       if (act === "cc") confirmJob(id, "client");
@@ -8738,7 +8895,14 @@
       var data = await request({ kind: "map-admin-activity", ...params });
       if (me !== account() || !root?.isConnected) return;
       if (!data?.ok) { root.textContent = "Activity unavailable."; return; }
-      root.innerHTML = "<h3>Delivery activity</h3>" + data.orders.map(row =>
+      var attention=data.orders.filter(row=>["pickup","payment_failed","cancelled","expired"].includes(row.state));
+      var openTickets=(data.support || []).filter(row=>row.state!=="closed").length;
+      root.innerHTML = "<h3>Needs attention</h3>" +
+        '<p>'+attention.length+' of the '+data.orders.length+' displayed orders need review. '+openTickets+' support requests are open in recent activity.</p>'+
+        '<button class="sheet-go" data-act="system-status">System status</button>' +
+        '<button class="sheet-go" data-act="retry-delivery">Retry delivery connection</button>' +
+        attention.map(row=>button((row.vendor?.name || "Order")+" · "+trackingText(row),"admin-order",row.id)).join("")+
+        "<h3>Delivery activity</h3>" + data.orders.map(row =>
         button((row.vendor?.name || "Order") + " · " + row.state + " · " + formatDate(row.created), "admin-order", row.id)).join("") +
         (data.orders.length === 30 ? button("Older deliveries", "admin-older", JSON.stringify(data.orders.at(-1))) : "") +
         '<h3>Accounts</h3><form data-workspace-form="accounts"><label>Find an account<input class="field" name="query" maxlength="100"></label><button class="sheet-go">Search</button></form>' +
@@ -9276,6 +9440,21 @@
     loadVerify();
     shops = uniqPlaces(shops || []);
     bindChrome();
+    window.addEventListener("resize",scheduleLayoutCheck);
+    window.visualViewport?.addEventListener("resize",scheduleLayoutCheck);
+    window.addEventListener("offline",paintSystemNotice);
+    window.addEventListener("online",paintSystemNotice);
+    window.addEventListener("pageshow",function(event) {
+      if (event.persisted && navigator.onLine) {
+        saveCheckoutDraft();
+        location.reload();
+      }
+    });
+    if (window.ResizeObserver) {
+      var layoutObserver=new ResizeObserver(scheduleLayoutCheck);
+      for (var id of ["sn-resources","sn-spark","logo","sn-radar","sn-money"]) layoutObserver.observe($(id));
+    }
+    scheduleLayoutCheck();
     rebuildGlobePins();
     bindInstall();
     refreshPublicOffers();
@@ -9290,10 +9469,9 @@
     bindSky();
     loadJobs();
     finishPayPalReturn();
-    if (navigator.serviceWorker) {
-      try { navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(function () {}); } catch (e) {}
-    }
-    window.__SN_4492 = true;
+    refreshStartupShell();
+    findClaimMatches(false);
+    window.__SN_4494 = true;
     window.SN = {
       talk: talk, say: say, cam: cam,
       getMap: function () { return map; },
@@ -9329,6 +9507,7 @@
       paintDrawerContent();
       restoreCheckoutAfterAuth();
       recoverCheckoutDraft();
+      findClaimMatches(false);
       finishPayPalReturn();
       pullTxnsRemote();
       flushTransactions();
@@ -9360,6 +9539,8 @@
       inspectedOrder=null;
       recoveredAccount="";
       recoveredCheckout=null;
+      claimAccount="";claimMatches=[];claimRevision++;
+      paintSystemNotice();
       paintPower();
       trackedOrders=[];trackingAccount="";dispatchMessage="";dispatchConnectionFailed=false;dispatchView="";
       deliveryAttention=[];paintDeliveryAttention();orderGuidance("");
