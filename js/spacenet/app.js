@@ -1,5 +1,5 @@
 /*
- * SpaceNet 4494
+ * SpaceNet 4498
  *
  * Astranov Script is the project's name for this stack:
  * - JavaScript for the SpaceNet browser app and Node.js API handlers.
@@ -11,7 +11,7 @@
  */
 (function () {
   "use strict";
-  var VER = "4494";
+  var VER = "4498";
   var INTRO_MS = 13000;
   var LAND = [], BORDERS = [];
   function unpackLines(pack) {
@@ -3386,13 +3386,15 @@
     });
   }
   function drawAcceptedRoute(job) {
-    routeFreeZoom=false;
     var from = job && (job.vendor || job.from);
     var to = job && (job.drop || job.to);
     if (!from || !to || ![from.lat,from.lng,to.lat,to.lng].every(n=>Number.isFinite(Number(n)))) return;
-    if (!cityOn && typeof openCity === "function") openCity(here || from);
+    routeFreeZoom=false;
+    if (!cityOn) openCity(from);
+    if (!map) return;
     var row = trackedOrders.find(row=>row.id===job.id) || job;
-    drawRoute(from, to, job.driver, row.id);
+    var start = row.picked_up_at && job.driver;
+    drawRoute(start || from, to, start ? null : job.driver, row.id);
     placeDriverOnRoute(job.driver,row);
     if (row.buyer_account && row.buyer_account!==checkoutAccount()) {
       orderCustomerMark=L.marker([to.lat,to.lng],{
@@ -3406,6 +3408,43 @@
       orderMapMarks.push(orderCustomerMark);
       paintCustomerNotice();
     }
+  }
+  function deliveryRouteButton(order) {
+    return order.drop && order.vendor
+      ? '<button type="button" class="sheet-go" data-act="delivery-route" data-id="'+escHtml(order.id)+'">Show route on map</button>' : "";
+  }
+  function deliveryBrief(order) {
+    var details = order.details || {};
+    var items = details.items || [];
+    var volume = items.reduce((ml,item)=>ml+(Number(item.volume_ml)||0)*Number(item.qty),0);
+    var measured = items.length && items.every(item=>Number(item.volume_ml)>0);
+    var time = Date.parse(details.deliver_by);
+    var drop = order.drop;
+    var address = drop && (typeof drop.address==="string" && drop.address.trim() || [drop.name, reportCoordinates(drop)].filter(Boolean).join(" · "));
+    var payment = {cash:"Cash on delivery",wallet:"SpaceNet wallet",card:"Credit or debit card",test_credit:"SpaceNet test credit"}[details.payment_method];
+    var paymentState = {paid:"Paid",pending:"Awaiting payment",due:"Due on delivery",failed:"Payment failed"}[details.payment_state];
+    var quote = order.route_quote;
+    var distance = m=>(m/1000).toLocaleString("en-GB",{maximumFractionDigits:2})+" km";
+    var fields = [
+      ["Items",items.map(item=>item.qty+" × "+item.name).join(", ") || "Not recorded"],
+      ["Volume",measured ? (volume/1000).toLocaleString("en-GB")+" L" : volume>0 ? "At least "+(volume/1000).toLocaleString("en-GB")+" L · some items unmeasured" : "Not recorded"],
+      ["Delivery schedule",Number.isFinite(time) ? "Deliver by "+new Date(time).toLocaleString(undefined,{dateStyle:"medium",timeStyle:"short",timeZone:"Europe/Athens"})+" (Greece time)" : details.schedule==="asap" ? "As soon as possible" : "Not recorded"],
+      ["Priority",details.priority==="vip" ? "VIP · direct delivery" : details.priority==="normal" ? "Normal" : "Not recorded"],
+      ["Payment",[payment,payment && paymentState].filter(Boolean).join(" · ") || "Not recorded"],
+      ["Customer",order.buyer_name || (order.mine ? "You" : order.state==="offered" ? "Available after acceptance" : "Name not recorded")],
+      ["Delivery address",address || "Not recorded"]
+    ];
+    if (quote) fields.push(
+      ["Driver to vendor",distance(quote.pickup_m)],
+      ["Vendor to customer",distance(quote.delivery_m)],
+      ["Customer to base",quote.return_m==null ? "No verified activity base · this leg is free" : distance(quote.return_m)]
+    );
+    else if(details.pricing==="route-v1") fields.push(["Delivery fee","Estimate · road price follows driver acceptance"]);
+    return '<dl class="delivery-brief">'+fields.map(([label,value])=>'<dt>'+label+'</dt><dd>'+escHtml(value)+'</dd>').join("")+'</dl>';
+  }
+  function reportCoordinates(point) {
+    return Number.isFinite(point.lat) && Number.isFinite(point.lng)
+      ? point.lat.toFixed(5)+", "+point.lng.toFixed(5) : "";
   }
   function paintActiveOfferCard(job, mode) {
     ensureHopConfirms(job);
@@ -3422,7 +3461,7 @@
         '<button type="button" class="decline" data-act="decline" data-id="' + job.id + '">DECLINE</button>' +
         '<button type="button" class="accept" data-act="accept" data-id="' + job.id + '">ACCEPT</button></div>';
     } else if (job.shared) {
-      body = mode==="paid" && job.tracking && !job.collected ? '<button class="sheet-go" data-act="dispatch-collect" data-id="'+escHtml(job.id)+'">Picked up from vendor</button>' : mode === "paid" ? '<button class="sheet-go" data-act="dispatch-complete" data-id="'+escHtml(job.id)+'">Confirm delivery completed</button>' : '<p>Awaiting checkout confirmation.</p>';
+      body = mode==="paid" ? trackingActions(job) : '<p>Awaiting checkout confirmation.</p>'+deliveryPaymentButton(job);
     } else if (job.test) {
       body = '<button type="button" class="sheet-go primary" data-act="test-stage" data-id="' + escHtml(job.id) + '">' +
         testDeliveryStages[job.stage] + '</button>';
@@ -3430,10 +3469,10 @@
       body = hopHtml(job);
     }
     var html = '<div class="offer-card" data-offer="' + escHtml(id) + '">' +
-      priceHtml +
+      priceHtml + (job.shared ? deliveryBrief(job) : "") +
       "<h3>" + escHtml(title.toUpperCase()) + "</h3>" +
-      '<p class="note">' + note + (isFinite(Number(job.km)) ? " · " + Number(job.km).toFixed(1) + " km" : "") + "</p>" +
-      body + "</div>";
+      (job.shared ? "" : '<p class="note">' + note + (isFinite(Number(job.km)) ? " · " + Number(job.km).toFixed(1) + " km" : "") + "</p>") +
+      body + (job.shared ? deliveryRouteButton(job) : "") + "</div>";
     upsertTab({ id: id, kind: "offer", title: title.slice(0, 16).toUpperCase(), html: html, min: false, jobId: job.id, mode: mode });
     paintDrawerContent();
     paintOfferHud();
@@ -3554,10 +3593,13 @@
     hiddenOfferId=null;
     closeJobs();
     if(!$("sn-checkout-client") || !$("sn-sheet").classList.contains("on"))closeSheet();
-    if (!job.shared && !cityOn) openCity(job.vendor);
     paintActiveOfferCard(job, "pending");
     $("sheet").scrollTop = 0;
-    if (cityOn) drawRoute(job.vendor, job.drop, job.driver, job.shared ? job.id : null);
+    if (job.shared) drawAcceptedRoute(job);
+    else {
+      if (!cityOn) openCity(job.vendor);
+      drawRoute(job.vendor, job.drop, job.driver);
+    }
     if (!job.shared) startOfferCountdown(13, function () { declineOffer(job.id); });
   }
   function openOfferDrawer() {
@@ -3956,7 +3998,7 @@
     return base.map(function (m, i) {
       return {
         i: i,
-        sample:!!m.sample, weight_g:m.weight_g, temperature_c:m.temperature_c, expires:m.produced_at && m.lifetime_minutes ? Date.parse(m.produced_at)+60000*m.lifetime_minutes : null, source: m.source, name: m.name || ("Item " + (i + 1)),
+        sample:!!m.sample, weight_g:m.weight_g, volume_ml:m.volume_ml, temperature_c:m.temperature_c, expires:m.produced_at && m.lifetime_minutes ? Date.parse(m.produced_at)+60000*m.lifetime_minutes : null, source: m.source, name: m.name || ("Item " + (i + 1)),
         price: Number(m.price) || 0,
         note: m.note || m.desc || "",
         hours: m.hours || m.availability || "Today",
@@ -4110,11 +4152,11 @@
       return '<button type="button" data-product="' + i + '">' + photo + '<span>' + escHtml(item.name) + '</span></button>';
     }).join("") + '</div>';
   }
-  var menuColumns = ["photo", "description", "category", "price", "quantity", "available_from", "available_until", "days", "name","weight_g","temperature_c","produced_at","lifetime_minutes"];
+  var menuColumns = ["photo", "description", "category", "price", "quantity", "available_from", "available_until", "days", "name","weight_g","temperature_c","produced_at","lifetime_minutes","volume_ml"];
   var menuDays = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
   function downloadMenuTemplate() {
     var csv = menuColumns.join(",") + "\r\n" +
-      ",Tomato and mozzarella,Pizza,12.00,20,11:00,22:00,Mon Tue Wed Thu Fri Sat Sun,Margherita pizza,350,60," + new Date().toISOString() + ",60\r\n";
+      ",Tomato and mozzarella,Pizza,12.00,20,11:00,22:00,Mon Tue Wed Thu Fri Sat Sun,Margherita pizza,350,60," + new Date().toISOString() + ",60,\r\n";
     var url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
     var download = document.createElement("a");
     download.href = url;
@@ -4146,16 +4188,17 @@
     }
     if (quoted) throw new Error("An item has an unclosed quote.");
     var header = rows.shift();
-    var columns = header?.length === 9 ? menuColumns.slice(0,9) : menuColumns;
+    var columns = [9,13].includes(header?.length) ? menuColumns.slice(0,header.length) : menuColumns;
     if (!header || header.map(function (cell) { return cell.toLowerCase(); }).join(",") !== columns.join(",")) {
       throw new Error("Use the column names and order in the sample CSV.");
     }
     if (!rows.length || rows.length > 200) throw new Error("Upload between 1 and 200 items.");
     return rows.map(function (cells, i) {
-      var [photo, note, category, price, quantity, from, until, days, name, weight, temperature, produced, lifetime] = cells;
+      var [photo, note, category, price, quantity, from, until, days, name, weight, temperature, produced, lifetime, volume] = cells;
       var weekdays = days ? Array.from(new Set(days.toLowerCase().split(/[\s;,]+/).filter(Boolean).map(function (day) { return menuDays.indexOf(day); }))) : null;
       var clock = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
       if (cells.length !== columns.length || weight && (!Number.isFinite(Number(weight)) || Number(weight)<=0) ||
+          volume && (!/^\d{1,7}$/.test(volume) || Number(volume)<1) ||
           temperature && !Number.isFinite(Number(temperature)) || !!produced !== !!lifetime ||
           produced && (!/(Z|[+-]\d\d:\d\d)$/i.test(produced) || !Number.isFinite(Date.parse(produced)) || !/^\d+$/.test(lifetime) || Number(lifetime)<1 || Number(lifetime)>5256000) || !name || name.length > 80 || note.length > 300 || category.length > 60 ||
           photo && (photo.length > 2048 || !/^https:\/\/[^\s]+$/i.test(photo)) ||
@@ -4165,7 +4208,7 @@
         throw new Error("Check item " + (i + 1) + " for missing or invalid values.");
       }
       return { name: name, photo: photo, note: note, category: category, price: Number(price),
-        weight_g:weight?Number(weight):null, temperature_c:temperature?Number(temperature):null, produced_at:produced || null,lifetime_minutes:lifetime?Number(lifetime):null, quantity: Number(quantity), days: weekdays, from: from, until: until, savedAt: Date.now(),
+        weight_g:weight?Number(weight):null, volume_ml:volume?Number(volume):null, temperature_c:temperature?Number(temperature):null, produced_at:produced || null,lifetime_minutes:lifetime?Number(lifetime):null, quantity: Number(quantity), days: weekdays, from: from, until: until, savedAt: Date.now(),
         hours: from && from !== until ? from + "–" + until : "All day" };
     });
   }
@@ -4229,6 +4272,7 @@
       '<label>Photo<input class="field" name="photo" type="file" accept="image/*"></label>' +
       '<label>Description<textarea class="field" name="note" maxlength="300"></textarea></label>' +
       '<label>Price (AV€)<input class="field" name="price" type="number" min="0.01" max="99999" step="0.01" required></label>' +
+      '<label>Volume (mL)<input class="field" name="volume" type="number" min="1" max="9999999"></label>' +
       '<label><input name="stock" type="checkbox" checked> Available</label>' +
       '<div class="test-times"><label>Available from<input class="field" type="time" name="from"></label>' +
       '<label>Available until<input class="field" type="time" name="until"></label></div>' +
@@ -4243,6 +4287,7 @@
       form.elements.name.value = item.name;
       form.elements.note.value = item.note || "";
       form.elements.price.value = item.price || "";
+      form.elements.volume.value = item.volume_ml || "";
       form.elements.from.value = item.from || "";
       form.elements.until.value = item.until || "";
       form.elements.stock.checked = item.stock !== "out";
@@ -4267,7 +4312,7 @@
         var pin = pins.find(function (row) { return row.id === vendorId; });
         if (!pin) throw new Error("This vendor pin was removed.");
         pin.menu = (pin.menu || []).concat({
-          name: name, photo: photo, note: data.get("note").trim(), price: Number(data.get("price")),
+          name: name, photo: photo, note: data.get("note").trim(), price: Number(data.get("price")), volume_ml:Number(data.get("volume")) || null,
           stock: data.has("stock") ? "in" : "out", from: from, until: until, savedAt: Date.now(),
           hours: from && from !== until ? from + "–" + until : "All day"
         });
@@ -4576,9 +4621,14 @@
     if (!requireCheckoutSignIn()) return;
     var shop = vendor;
     var clients = deliveryLocations();
+    var pricing = dispatchPricing;
 
     openSheet("Checkout", '<form id="test-order-form" class="test-form">' +
-      deliveryPicker(clients) + '<p class="note" id="sn-test-total"></p>' +
+      deliveryPicker(clients) +
+      '<label>Street address and number<input name="street" class="field" maxlength="220" autocomplete="street-address" placeholder="For the selected map pin"></label>' +
+      '<label>Deliver by<input name="deliver_by" type="datetime-local" class="field"></label>' +
+      (pricing ? '<label>Priority<select class="field" name="priority"><option value="normal">Normal</option><option value="vip">VIP direct · +3 AV€</option></select></label>' : "") +
+      '<p class="note" id="sn-test-total"></p>' +
       '<p class="note" id="sn-test-credit">Loading test credit…</p>' +
       '<button class="sheet-go primary place-order" disabled>Place order</button><p role="alert" class="note"></p></form>');
     var form = $("test-order-form");
@@ -4586,9 +4636,12 @@
       var destinations = checkoutDeliveries(clients, {});
       form.querySelector('button:not([type])').disabled = !destinations.length;
       $("sn-test-total").textContent = destinations.length
-        ? destinations.length + (destinations.length === 1 ? ' delivery' : ' deliveries') + ' · total including 3% fee: ' + testCoinText(deliveryTotal(destinations)) : "";
+        ? (pricing ? 'Estimated total: ' : 'Total including 3% fee: ') +
+          testCoinText(deliveryTotal(destinations)+(form.elements.priority?.value==="vip" ? 300*destinations.length : 0)) +
+          (pricing ? ' · confirm the final road price after a driver accepts' : '') : "";
     }
     mountDeliveryPicker(clients,showTotal);
+    if (pricing) form.elements.priority.onchange=showTotal;
     testCheckoutRequest().then(paintTestCredit);
     form.addEventListener("submit", async function (e) {
       e.preventDefault();
@@ -4608,19 +4661,29 @@
       }
       var destinations = checkoutDeliveries(clients, {});
       if (!destinations.length) return;
+      var address = form.elements.street.value.trim();
+      var deadline = form.elements.deliver_by.value;
+      if (deadline && !(Date.parse(deadline)>Date.now())) {
+        alert.textContent="Choose a delivery deadline in the future.";
+        return;
+      }
       if (lines.some(function (item) { return cartQty(item.i) * destinations.length > item.quantity && item.limited; })) {
         orderGuidance("Reduce the item quantity or choose fewer delivery stops.");
         alert.textContent = "There is insufficient stock for all selected addresses.";
         return;
       }
       var items = lines.map(function (item) {
-        return { name: item.name, qty: cartQty(item.i), unit_cents: Math.round(item.price * 100) };
+        return { name: item.name, qty: cartQty(item.i), unit_cents: Math.round(item.price * 100), volume_ml:item.volume_ml || null };
       });
       var payloads = destinations.map(function (entry) {
         return {
           vendor: { id: shop.id, name: shop.name, lat: shop.lat, lng: shop.lng },
-          drop: { id: entry.pin.id, name: entry.pin.name, lat: entry.pin.lat, lng: entry.pin.lng },
+          drop: { id: entry.pin.id, name: entry.pin.name, lat: entry.pin.lat, lng: entry.pin.lng, address:address || entry.pin.address || null },
           items: items,
+          pricing: pricing || undefined,
+          priority: form.elements.priority?.value || "normal",
+          schedule: deadline ? "deadline" : "asap",
+          deliver_by: deadline ? new Date(deadline).toISOString() : null,
           delivery_cents: Math.round(entry.quote.driver * 100)
         };
       });
@@ -4752,7 +4815,7 @@
     mountDeliveryPicker(clients,update);
   }
 
-  var dispatchBusy = false, dispatchView = "", dispatchAccount = "";
+  var dispatchBusy = false, dispatchView = "", dispatchAccount = "", dispatchPricing = "";
   var dispatchQueue = Promise.resolve(), dispatchRevision = 0, renderedDispatch = 0, settlingDispatch = new Set();
   function dispatchRequest(action, details) {
     var request = {action:action, details:details || {}};
@@ -4923,6 +4986,7 @@
   function trackingText(row) {
     var states={waiting:"Looking for a driver",offered:"Offer sent to a driver",accepted:"Driver accepted",paid:"Driver assigned · checkout confirmed",done:"Delivery completed",pickup:"No driver is assigned. Choose pickup or try again.",collected_order:"Vendor pickup confirmed",payment_failed:"Payment failed"};
     var text=states[row.state] || row.state;
+    if(row.state==="accepted" && row.mine && row.details?.pricing==="route-v1") text=row.route_quote ? "Review and confirm delivery price" : "Calculating road distance";
     if(row.state==="paid") {
       var minutes=Math.ceil(VENDOR_PREP_MIN-(Date.now()-Date.parse(row.created))/60000);
       var action=deliveryAttention.find(item=>item.id===row.id)?.label;
@@ -5005,12 +5069,32 @@
     if (row.state==="paid" && row.vendor_account===account && !row.picked_up_at && !row.ready_at) {
       return '<button class="sheet-go primary" data-act="dispatch-ready" data-id="'+id+'">Mark ready for pickup</button>';
     }
+    if(row.state==="accepted") return deliveryPaymentButton(row);
     return row.mine && ["waiting","pickup"].includes(row.state)
       ? '<button class="sheet-go" data-act="dispatch-pickup" data-id="'+escHtml(row.id)+'">Choose pickup</button>'+
         (row.state==="pickup" ? '<button class="sheet-go primary" data-act="dispatch-retry_delivery" data-id="'+escHtml(row.id)+'">Find a driver again</button>' : "")
       : "";
   }
-  var inspectedOrder = null;
+  function deliveryPaymentButton(row) {
+    var quote=row.route_quote;
+    if (!row.mine || !quote) return "";
+    return '<button class="sheet-go primary" data-act="delivery-settle" data-id="'+escHtml(row.id)+'" data-cents="'+quote.fee_cents+'">Confirm '+testCoinText(quote.total_cents)+' total</button>';
+  }
+  function trackedDeliveryBrief(row) {
+    if (row.mine && ["waiting","pickup"].includes(row.state)) return "";
+    return (Number.isFinite(row.fee_cents) ? '<p>Delivery price <b>'+testCoinText(row.fee_cents)+'</b></p>' : "")+deliveryBrief(row);
+  }
+  var inspectedOrder = null, driverAssignment = null, quoteAttempts = new Map();
+  function fetchDeliveryQuote(id) {
+    var account=checkoutAccount();
+    if (!account || Date.now()<(quoteAttempts.get(id) || 0)) return;
+    quoteAttempts.set(id,Date.now()+10000);
+    testCheckoutRequest({action:"route_quote",details:{id}}).then(function(result) {
+      if (account!==checkoutAccount()) return;
+      if (result.ok) refreshDispatch();
+      else if (result.error==="route_unavailable") orderGuidance("Road directions are unavailable. SpaceNet will retry the quote before charging.");
+    });
+  }
   function openTrackedOrder(id, outsideView, fromMap) {
     if (!outsideView && trackingAccount!==checkoutAccount()) return;
     var row=outsideView || trackedOrders.find(order=>order.id===id) || (inspectedOrder?.id===id ? inspectedOrder : null);
@@ -5020,22 +5104,24 @@
     }
     inspectedOrder = row;
     recoveryWrite("route",checkoutAccount(),{id:row.id});
-    if (row.drop && orderRouteId!==row.id && !fromMap) drawAcceptedRoute(row);
-    showDrawerPlacement(row.vendor.name,'<p role="status" id="tracking-details">'+escHtml(trackingText(row))+'</p><div id="tracking-actions">'+trackingActions(row)+'</div>' +
-      orderPeerButtons(row),true);
+    showDrawerPlacement(row.vendor.name,'<p role="status" id="tracking-details">'+escHtml(trackingText(row))+'</p><div id="tracking-brief">'+trackedDeliveryBrief(row)+'</div><div id="tracking-actions">'+trackingActions(row)+'</div>' +
+      deliveryRouteButton(row)+orderPeerButtons(row),true);
     $("tracking-details").dataset.id=id;
+    if (row.drop && (!cityOn || orderRouteId!==row.id) && !fromMap) drawAcceptedRoute(row);
   }
   async function displayDispatch(data) {
     if (data.dispatchRevision < renderedDispatch) return;
     renderedDispatch = data.dispatchRevision;
+    dispatchPricing=data.route_pricing==="route-v1" ? data.route_pricing : "";
     if(Array.isArray(data.tracking) || Array.isArray(data.checkout)) {
       trackedOrders=Array.isArray(data.tracking) ? data.tracking : data.checkout.map(row=>({...row,mine:true}));
       trackingAccount=checkoutAccount();
       var detail=$("tracking-details"), row=detail && trackedOrders.find(o=>o.id===detail.dataset.id);
       if(row) {
         detail.textContent=trackingText(row);
-        var actions=$("tracking-actions"), html=trackingActions(row);
-        if(actions.__snHTML!==html){actions.__snHTML=html;actions.innerHTML=html;}
+        for (var [element,html] of [[$("tracking-actions"),trackingActions(row)],[$("tracking-brief"),trackedDeliveryBrief(row)]]) {
+          if(element.__snHTML!==html){element.__snHTML=html;element.innerHTML=html;}
+        }
       }
       var routeOrder=trackedOrders.find(order=>order.id===orderRouteId);
       if (routeOrder) {
@@ -5062,7 +5148,10 @@
     paintDispatchOrders();
     paintDeliveryAttention();
     var assignment = data.assignment;
-    var waiting = (data.checkout || []).find(row => row.state === "accepted");
+    for (var accepting of trackedOrders) {
+      if (accepting.mine && accepting.state==="accepted" && accepting.details?.pricing==="route-v1" && !accepting.route_quote) fetchDeliveryQuote(accepting.id);
+    }
+    var waiting = (data.checkout || []).find(row => row.state === "accepted" && row.pricing!=="route-v1");
     if (waiting && !settlingDispatch.has(waiting.id)) {
       settlingDispatch.add(waiting.id);
       try {
@@ -5078,7 +5167,16 @@
     }
     if (assignment) {
       var tracked=trackedOrders.find(row=>row.id===assignment.id);
-      var key = assignment.id + assignment.state + (tracked?.picked_up_at || "");
+      var payload = assignment.payload;
+      var position = driverPosition() || tracked?.driver;
+      var phase = assignment.id + assignment.state + !!position + (tracked?.picked_up_at || "");
+      var key = phase + (assignment.route_quote?.fee_cents ?? "");
+      driverAssignment = {...tracked,id:assignment.id,state:assignment.state,shared:true,
+        vendor:payload.vendor,drop:payload.drop,driver_account:checkoutAccount(),driver:position,
+        details:{...payload,...tracked?.details,payment_method:"test_credit",
+          payment_state:assignment.state==="paid" ? "paid" : "pending"},
+        route_quote:assignment.route_quote,fee:(assignment.route_quote?.fee_cents ?? payload.delivery_cents)/100};
+      if (assignment.state==="accepted" && payload.pricing==="route-v1" && !assignment.route_quote) fetchDeliveryQuote(assignment.id);
       orderGuidance("");
       if (dispatchView === key && offerActiveId === assignment.id) {
         if(assignment.state==="paid" && orderRouteId===assignment.id && driverMark && driverPosition()) driverMark.setLatLng(driverPosition());
@@ -5086,9 +5184,7 @@
         paintDispatchOrders();
         return;
       }
-      var payload = assignment.payload;
-      var job = {id:assignment.id,shared:true,tracking:!!tracked,collected:!!tracked?.picked_up_at,vendor:payload.vendor,drop:payload.drop,
-        fee:payload.delivery_cents/100,driver:driverPosition(),item:payload.items.map(row=>row.qty+" × "+row.name).join(", ")};
+      var job = driverAssignment;
       if (assignment.state === "offered") {
         if (!driverAvailable()) return;
         clearDrawerPlacement();
@@ -5099,13 +5195,14 @@
         clearOfferCountdown(); pendingOffer=null; offerActiveId=job.id;
         paintActiveOfferCard(job,assignment.state);
         if (keepSelection) { hiddenOfferId=job.id; paintDrawerContent(); }
-        if (cityOn && (!keepSelection || orderRouteId===job.id)) drawAcceptedRoute(job);
+        if (!keepSelection && (!cityOn || orderRouteId!==job.id || !dispatchView.startsWith(phase))) drawAcceptedRoute(job);
       }
       dispatchView=key;
       updateDeliveryAttention();
       paintDispatchOrders();
       return;
     }
+    driverAssignment=null;
     if (dispatchView && offerActiveId) closeOffer(offerActiveId);
     dispatchView="";
     updateDeliveryAttention();
@@ -7969,6 +8066,21 @@
       }
       if (act==="hide-active-offer"){hiddenOfferId=offerActiveId;paintDrawerContent();}
       if (act === "track-order") openTrackedOrder(id);
+      if (act === "delivery-route") {
+        var delivery=driverAssignment?.id===id ? driverAssignment : trackedOrders.find(row=>row.id===id) || inspectedOrder;
+        if(delivery?.id===id) drawAcceptedRoute(delivery);
+      }
+      if (act === "delivery-settle") {
+        t.disabled=true;
+        dispatchRequest("settle",{id,fee_cents:Number(t.dataset.cents)}).then(function(result) {
+          if(result.ok) {orderGuidance("Payment confirmed. Your delivery is assigned.");displayDispatch(result);}
+          else {
+            t.disabled=false;
+            orderGuidance(result.error==="insufficient_test_credit" ? "Not enough test credit. No payment was taken." : "Payment could not be confirmed. Check the current delivery quote.");
+            refreshDispatch();
+          }
+        });
+      }
       if (act === "map-order-peer") {
         var order = trackedOrders.find(row=>row.id===id) || (inspectedOrder?.id===id ? inspectedOrder : null);
         var label={vendor:"Vendor",driver:"Delivery driver",buyer:"Customer"}[t.dataset.role];
@@ -8049,13 +8161,14 @@
         $("editor-item")?.remove();
         var anchor=t.closest(".profile-menu-item") || t.closest(".vendor-menu-controls") || t;
         anchor.insertAdjacentHTML("afterend",'<form id="editor-item" class="test-form"><label>Name<input class="field" name="product" required maxlength="80"></label><label>Description<textarea class="field" name="note" maxlength="300"></textarea></label><label>Preview picture<input class="field" name="image" type="file" accept="image/*"></label>' + offerTypeSelect(previous?.offer_type) +
-          '<label>Price (AV€)<input class="field" name="price" type="number" min=".01" max="9999.99" step=".01" required></label><label>Stock<input class="field" name="stock" type="number" min="0" max="99999" value="1" required></label><fieldset><legend>Available days</legend>' +
+          '<label>Price (AV€)<input class="field" name="price" type="number" min=".01" max="9999.99" step=".01" required></label><label>Volume (mL)<input class="field" name="volume" type="number" min="1" max="9999999"></label><label>Stock<input class="field" name="stock" type="number" min="0" max="99999" value="1" required></label><fieldset><legend>Available days</legend>' +
           ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"].map((day,idx)=>'<label><input type="checkbox" name="day" value="'+idx+'" checked> '+day+'</label>').join(" ") +
           '</fieldset><label>From<input class="field" type="time" name="from"></label><label>Until<input class="field" type="time" name="until"></label><button class="sheet-go">Save item</button><p role="status"></p></form>');
         $("editor-item").scrollIntoView({block:"nearest"});
                 if(previous) {
           var fields=$("editor-item").elements;
           fields.product.value=previous.name;fields.price.value=previous.price;fields.stock.value=previous.quantity ?? 99;
+          fields.volume.value=previous.volume_ml || "";
           fields.note.value=previous.note || "";
           fields.from.value=previous.from || "";fields.until.value=previous.until || "";
           Array.from(fields.day).forEach(day=>{day.checked=!previous.days || previous.days.includes(Number(day.value));});
@@ -8075,7 +8188,7 @@
           try {photo=await menuPhoto(fields.image.files[0]) || previous?.photo || "";}
           catch (error) {submit.disabled=false;form.querySelector("p").textContent=error.message;return;}
           if (!form.isConnected || selectedShop!==vendor) return;
-          var item=Object.assign({category:""},previous,{name:fields.product.value,price:Number(fields.price.value),quantity:Number(fields.stock.value),
+          var item=Object.assign({category:""},previous,{name:fields.product.value,price:Number(fields.price.value),quantity:Number(fields.stock.value),volume_ml:Number(fields.volume.value) || null,
             note:fields.note.value,photo,offer_type:fields.offer_type.value,from:fields.from.value,until:fields.until.value,days});
           var response=await fetchJson("/api/vendor-menu?vendor="+encodeURIComponent(selectedShop.id),{method:"POST",headers:{Authorization:"Bearer "+authToken(),"Content-Type":"application/json"},body:JSON.stringify({items:[item],index:previous?i:null,previous:previous})});
           if(response?.items && vendor===selectedShop){vendor.menu=response.items;vendor.menuStored=true;cart.items={};form.remove();refreshPublicOffers();renderVendorShop();}
@@ -9471,7 +9584,7 @@
     finishPayPalReturn();
     refreshStartupShell();
     findClaimMatches(false);
-    window.__SN_4494 = true;
+    window.__SN_4498 = true;
     window.SN = {
       talk: talk, say: say, cam: cam,
       getMap: function () { return map; },
