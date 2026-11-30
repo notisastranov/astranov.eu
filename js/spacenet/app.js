@@ -3723,8 +3723,11 @@
     if (/^\/?(?:my business|claim my business)[?.!]*$/i.test(command)) { openClaimMatches(true); return true; }
     if (/^\/?(?:scan nearby|scan nearby shops)[?.!]*$/i.test(command)) { scanNearbyShops(); return true; }
     var match=command.match(/^\/?(support(?: request)?|(?:send|file) (?:a )?support request|report (?:a )?(?:bug|problem))(?=$|[ :.,!?])[\s:.,!?]*(.*)$/is);
-    if (!match && !$("map-support-results") && !$("sn-support-request")) return false;
-    openSupportRequest(match ? match[2] : command,"SpaceNet support",fromVoice);
+    var inSupport=$("map-support-results") || $("sn-support-request");
+    if (!match && !inSupport) return false;
+    var explicit=match && (!inSupport || !match[2] || command.startsWith("/") ||
+      command.slice(match[1].length).trimStart().startsWith(":"));
+    openSupportRequest(explicit ? match[2] : command,"SpaceNet support",fromVoice);
     return true;
   }
   function haversineKm(a, b) {
