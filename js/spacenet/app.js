@@ -1,5 +1,5 @@
 /*
- * SpaceNet 4494
+ * SpaceNet 4499
  *
  * Astranov Script is the project's name for this stack:
  * - JavaScript for the SpaceNet browser app and Node.js API handlers.
@@ -11,7 +11,7 @@
  */
 (function () {
   "use strict";
-  var VER = "4494";
+  var VER = "4499";
   var INTRO_MS = 13000;
   var LAND = [], BORDERS = [];
   function unpackLines(pack) {
@@ -1939,9 +1939,9 @@
       map = L.map(el, { zoomControl: false, attributionControl: true, minZoom: 12, maxZoom: 19, scrollWheelZoom: true }).setView([pt.lat, pt.lng], 16);
       setStreetLayer();
       el.addEventListener("touchstart",e=>{
-        if(e.touches.length>=2) {routeFreeZoom=true;setGpsFollowing(false);}
+        if(e.touches.length>=2) {routeFreeZoom=true;setGpsFollowing(false);pauseRadarPilot();}
       },{passive:true});
-      map.on("dragstart",()=>setGpsFollowing(false));
+      map.on("dragstart",()=>{setGpsFollowing(false);pauseRadarPilot();});
       map.on("click", function (e) {
         if (pickingDestination) { nameDestination(e.latlng); return; }
         if (chooseWorkspacePoint(e.latlng)) return;
@@ -1960,6 +1960,7 @@
       });
       el.addEventListener("wheel", function (e) {
         if (!e.deltaY) return;
+        pauseRadarPilot();
         setGpsFollowing(false);
         wheelAt = performance.now();
         wheelDirection = Math.sign(e.deltaY);
@@ -2040,6 +2041,7 @@
     }
   }
   function leaveCityMap() {
+    stopRadarPilot();
     if (!cityOn) return;
     stopDrivingMode();
     clearCityRadar();
@@ -3762,7 +3764,7 @@
   var fittingRoute = false;
   var routeFreeZoom=false;
   function fitOfferRoute() {
-    if(routeFreeZoom || gpsDriving || $("sn-gps-controls"))return;
+    if(routeFreeZoom || gpsDriving || radarPilotFlight || $("sn-gps-controls"))return;
     if (!map || typeof L === "undefined") return;
     var topEl = visRect($("top"));
     var drawer = visRect($("drawer"));
@@ -5524,6 +5526,7 @@
   }
   var routeRevision = 0;
   function clearRoute() {
+    if (radarPilotFlight?.mode==="route") stopRadarPilot("The open route changed. Choose Start flight to preview it again.");
     routeRevision++;
     orderRouteId = null;
     clearOrderMapMarks();
@@ -6352,6 +6355,7 @@
     d.style.height = drawerH + "px";
     document.documentElement.style.setProperty("--drawer-h", drawerH + "px");
     var open = drawerH > minH + 8;
+    if (!open) pauseRadarPilot();
     if (!open && newsSelection && newsPlayerReady) newsPlayer.pauseVideo();
     d.classList.toggle("open", open);
     $("handle").setAttribute("aria-expanded", String(open));
@@ -7585,7 +7589,7 @@
     });
   }
   var radarExpanded=false, radarHeading=null, radarRange=.8, radarTeam="all";
-  var radarWatch=null, radarSession=0, radarPosition=null, radarLocating=false;
+  var radarWatch=null, radarSession=0, radarPosition=null, radarLocating=false, radarPilotFlight=null;
   var radarTeams={all:["native","partner","guest"],native:["native"],red:["partner","guest"],partner:["partner"],guest:["guest"],off:[]};
   var fleetTeamLabels={native:"SpaceNet driver",partner:"Partner driver",guest:"Guest driver",client:"Customer"};
   try {
@@ -7600,8 +7604,8 @@
     return (360+Math.atan2(Math.sin(delta)*Math.cos(b.lat*rad),
       Math.cos(a.lat*rad)*Math.sin(b.lat*rad)-Math.sin(a.lat*rad)*Math.cos(b.lat*rad)*Math.cos(delta))/rad)%360;
   }
-  function syncRadarHud() {
-    var origin=radarOrigin(), account=checkoutAccount(), rows=[];
+  function radarDetections(origin,account) {
+    var rows=[];
     if (cityOn && origin && account && account===fleetPinAccount) {
       for (var [key,entry] of fleetMapMarkers) {
         var row=entry.row, team=row.team;
@@ -7611,6 +7615,10 @@
       }
       rows.sort((a,b)=>a.km-b.km);
     }
+    return rows;
+  }
+  function syncRadarHud() {
+    var origin=radarOrigin(), account=checkoutAccount(), rows=radarDetections(origin,account);
     var blips=rows.map(p=>{
       var r=43*p.km/radarRange, angle=(p.angle-(radarHeading || 0))*Math.PI/180;
       return '<i class="'+p.dot+'" title="'+escHtml(p.row.name)+'" style="left:'+(50+r*Math.sin(angle))+'%;top:'+(50-r*Math.cos(angle))+'%"></i>';
@@ -7646,6 +7654,8 @@
     if(value!==null) radarHeading=(value+(screen.orientation?.angle || 0)+360)%360;
   }
   function closeRadar() {
+    stopRadarPilot();
+    $("radar-pilot").open=false;
     radarExpanded=false;
     radarSession++;
     if (radarWatch!==null) navigator.geolocation?.clearWatch(radarWatch);
@@ -7669,14 +7679,16 @@
     var zoom=radarRange===.8 ? 16 : radarRange===2 ? 15 : 14;
     centerStreetMap(point,zoom);
   }
-  function centerStreetMap(point,zoom) {
+  function centerStreetMap(point,zoom,flight) {
     if (!cityOn || !map) return;
     var top=$("top").getBoundingClientRect().bottom, bottom=$("drawer").getBoundingClientRect().top;
     var visibleCenter=(top+bottom)/2;
     var offset=bottom>top+48 ? Math.max(0,map.getSize().y/2-visibleCenter) : 0;
     var target=map.project([point.lat,point.lng],zoom).add([0,offset]);
     var center=map.unproject(target,zoom);
-    if (map.getZoom()!==zoom || !map.getCenter().equals(center)) map.setView(center,zoom,{animate:false});
+    if (map.getZoom()===zoom && map.getCenter().equals(center)) return;
+    if (flight && !matchMedia("(prefers-reduced-motion: reduce)").matches) map.flyTo(center,zoom,{duration:.8});
+    else map.setView(center,zoom,{animate:false});
   }
   function watchRadarLocation() {
     if (!navigator.geolocation || radarWatch!==null) return;
@@ -7689,7 +7701,7 @@
       var update=first || haversineKm(radarPosition,point)>.04;
       radarLocating=false;
       radarPosition=point;
-      if (first) centerRadar();
+      if (first && !radarPilotFlight) centerRadar();
       paintCityRadar();
       paintFleetVisibility();
       syncRadarHud();
@@ -7704,6 +7716,108 @@
       syncRadarHud();
     },{enableHighAccuracy:true,timeout:10000,maximumAge:10000});
     syncRadarHud();
+  }
+  function planRadarFlight(mode,origin) {
+    if (mode==="route") {
+      var line=cityOn ? routeLayer?.getLatLngs() || [] : [];
+      if (line.length<2) return [];
+      var distances=[0];
+      for (var i=1;i<line.length;i++) distances.push(distances[i-1]+haversineKm(line[i-1],line[i]));
+      var length=distances.at(-1), segments=Math.min(6,Math.max(1,Math.ceil(length/.35)));
+      var index=1;
+      return Array.from({length:segments+1},(_,i)=>{
+        if (i===0) return line[0];
+        if (i===segments) return line.at(-1);
+        var distance=i*length/segments;
+        while (distances[index]<distance) index++;
+        var a=line[index-1], b=line[index], ratio=(distance-distances[index-1])/(distances[index]-distances[index-1]);
+        return {lat:a.lat+(b.lat-a.lat)*ratio,lng:a.lng+(b.lng-a.lng)*ratio};
+      });
+    }
+    if (!origin) return [];
+    if (mode==="detections") {
+      var available=radarDetections(origin,checkoutAccount()), next=origin, stops=[];
+      while (available.length && stops.length<6) {
+        available.sort((a,b)=>haversineKm(next,a.row)-haversineKm(next,b.row));
+        var detection=available.shift();
+        stops.push(detection.key);
+        next=detection.row;
+      }
+      return stops;
+    }
+    var radius=radarRange*.55/111, lngRadius=radius/Math.max(.15,Math.cos(origin.lat*Math.PI/180));
+    return [origin,...[0,90,180,270].map(deg=>
+      ({lat:origin.lat+radius*Math.cos(deg*Math.PI/180),lng:origin.lng+lngRadius*Math.sin(deg*Math.PI/180)})),origin];
+  }
+  function paintRadarPilot(status) {
+    $("radar-pilot-status").textContent=status;
+    $("radar-pilot-plan").disabled=$("radar-pilot-start").disabled=!!radarPilotFlight;
+    $("radar-pilot-pause").hidden=$("radar-pilot-stop").hidden=!radarPilotFlight;
+    $("radar-pilot-pause").textContent=radarPilotFlight?.paused?"Resume":"Pause";
+  }
+  function stopRadarPilot(status="") {
+    if (radarPilotFlight) {
+      clearTimeout(radarPilotFlight.timer);
+      radarPilotFlight=null;
+      map?.stop();
+    }
+    paintRadarPilot(status);
+  }
+  function pauseRadarPilot() {
+    if (!radarPilotFlight || radarPilotFlight.paused) return;
+    clearTimeout(radarPilotFlight.timer);
+    radarPilotFlight.paused=true;
+    map?.stop();
+    paintRadarPilot("Flight paused. Resume when you’re ready.");
+  }
+  function advanceRadarPilot() {
+    var flight=radarPilotFlight;
+    if (!flight || flight.paused) return;
+    if (!cityOn || !radarExpanded || !$("radar-pilot").open || flight.account!==checkoutAccount()) {
+      stopRadarPilot();
+      return;
+    }
+    var point, label="";
+    var detections=flight.mode==="detections" ? radarDetections(radarOrigin(),flight.account) : [];
+    while (!point && flight.cursor<flight.points.length) {
+      var next=flight.points[flight.cursor++];
+      if (flight.mode==="detections") {
+        point=detections.find(detection=>detection.key===next)?.row;
+        if (point) label=" · "+point.name;
+      } else point=next;
+    }
+    if (!point) {
+      stopRadarPilot(flight.visited?"Flight complete.":"The selected radar detections are no longer in range.");
+      return;
+    }
+    flight.visited++;
+    paintRadarPilot(flight.label+" · waypoint "+flight.cursor+" of "+flight.points.length+label);
+    centerStreetMap(point,flight.zoom,true);
+    flight.timer=setTimeout(advanceRadarPilot,2000);
+  }
+  function startRadarPilot(event) {
+    event.preventDefault();
+    if (radarPilotFlight || !$("radar-pilot").open) return;
+    var mode=$("radar-pilot-plan").value, origin, points;
+    for (var candidate of mode==="auto" ? ["route","detections","survey"] : [mode]) {
+      mode=candidate;
+      origin=mode==="survey" && cityOn ? map.getCenter() : radarOrigin();
+      points=planRadarFlight(mode,origin);
+      if (points.length) break;
+    }
+    if (!points.length) {
+      paintRadarPilot(mode==="route" ? "Open a route on the map to preview it." :
+        mode==="detections" ? "No visible radar detections are in range." : "Open a city map or center Radar on your location.");
+      return;
+    }
+    if (!cityOn) openCity(origin);
+    if (!cityOn) return;
+    if (gpsDriving) stopDrivingMode();
+    var zoom=mode==="survey" ? radarRange===.8 ? 16 : radarRange===2 ? 15 : 14 : 16;
+    var label={survey:"Area survey",detections:"Radar review",route:"Route preview"}[mode];
+    radarPilotFlight={mode,points,zoom,label,account:checkoutAccount(),cursor:0,visited:0,paused:false,timer:null};
+    advanceRadarPilot();
+    $("radar-pilot-pause").focus({preventScroll:true});
   }
   async function toggleRadar() {
     if (radarExpanded) {
@@ -7783,10 +7897,28 @@
       $("sn-radar").focus({preventScroll:true});
     };
     $("radar-center").onclick=function () {
+      stopRadarPilot();
       centerRadar();
       watchRadarLocation();
     };
+    $("radar-pilot-form").onsubmit=startRadarPilot;
+    $("radar-pilot-pause").onclick=function () {
+      if (!radarPilotFlight?.paused) {pauseRadarPilot();return;}
+      radarPilotFlight.paused=false;
+      advanceRadarPilot();
+    };
+    $("radar-pilot-stop").onclick=function () {
+      stopRadarPilot("Flight stopped.");
+      $("radar-pilot-start").focus({preventScroll:true});
+    };
+    $("radar-pilot").addEventListener("toggle",function () {
+      if (!this.open) stopRadarPilot();
+    });
+    document.addEventListener("visibilitychange",function () {
+      if (document.hidden) pauseRadarPilot();
+    });
     $("radar-team").onchange=$("radar-range").onchange=function (event) {
+      stopRadarPilot();
       radarTeam=$("radar-team").value;
       radarRange=Number($("radar-range").value);
       try {localStorage.setItem("sn:radar",JSON.stringify({team:radarTeam,range:radarRange}));} catch {}
@@ -9471,7 +9603,7 @@
     finishPayPalReturn();
     refreshStartupShell();
     findClaimMatches(false);
-    window.__SN_4494 = true;
+    window.__SN_4499 = true;
     window.SN = {
       talk: talk, say: say, cam: cam,
       getMap: function () { return map; },
