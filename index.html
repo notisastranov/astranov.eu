@@ -4,13 +4,13 @@
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no"/>
 <title>Astranov SpaceNet</title>
-<meta name="astranov-build" content="4494"/>
+<meta name="astranov-build" content="4499"/>
 <meta name="theme-color" content="#02040a"/>
 <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate"/>
 <link rel="manifest" href="/manifest.webmanifest"/>
 <link rel="apple-touch-icon" href="/apple-touch-icon.png"/>
 <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png"/>
-<link rel="stylesheet" href="/js/vendor/leaflet.css?v=4494"/>
+<link rel="stylesheet" href="/js/vendor/leaflet.css?v=4499"/>
 <style>
 :root{
   --bg:#02040a; --fg:#e8fbff; --muted:#8ec8d8; --accent:#4df0ff;
@@ -205,6 +205,7 @@ body.delivery-flash::after{content:"";position:fixed;inset:0;z-index:85;pointer-
 .radar-dot.red{background:#ff7b83;box-shadow:0 0 7px #ff5d68}
 .radar-offers{border-top:1px solid #315467;padding-top:8px}
 .radar-offers summary{padding:4px 0;cursor:pointer;color:#c7f5ff;font-weight:700}
+#radar-pilot [hidden]{display:none}
 #active-offer-section{overflow:auto;max-height:65%;flex-shrink:0}#active-offer-section>.sheet-x{float:right}#drawer:not(.open) #active-offer-section{display:none}
 #drawer-tools{overflow:auto;flex:0 1 auto;max-height:60%;min-height:0}
 #drawer-tools:has(>section[hidden]+section[hidden]),#drawer:not(.open) #drawer-tools{display:none}
@@ -785,6 +786,23 @@ textarea.field,#sn-support-matter{min-height:88px}
     </div>
   </div>
   <p id="radar-scan-status" class="note" role="status"></p>
+  <details id="radar-pilot" class="radar-offers">
+    <summary>Telemachos Drone pilot</summary>
+    <form id="radar-pilot-form" class="radar-controls">
+      <label>Map flight
+        <select id="radar-pilot-plan">
+          <option value="auto">Choose automatically</option>
+          <option value="survey">Survey the map area</option>
+          <option value="detections">Visit radar detections</option>
+          <option value="route">Preview the open route</option>
+        </select>
+      </label>
+      <button id="radar-pilot-start" class="sheet-go" type="submit">Start flight</button>
+      <button id="radar-pilot-pause" class="sheet-go" type="button" hidden>Pause</button>
+      <button id="radar-pilot-stop" class="sheet-go" type="button" hidden>Stop flight</button>
+    </form>
+    <p id="radar-pilot-status" class="note" role="status"></p>
+  </details>
   <div id="radar-targets" class="radar-targets"></div>
   <details class="radar-offers">
     <summary>Latest offers <span id="radar-offer-count"></span></summary>
@@ -800,10 +818,10 @@ textarea.field,#sn-support-matter{min-height:88px}
 <div id="toast" role="status"></div>
 <div id="line" role="status"></div>
 
-<script src="/js/vendor/leaflet.js?v=4494"></script>
-<script src="/js/spacenet/partners/types.js?v=4494"></script>
-<script src="/js/spacenet/partners/client.js?v=4494"></script>
-<script src="/js/spacenet/app.js?v=4494"></script>
-<script src="/js/spacenet/auth.js?v=4494"></script>
+<script src="/js/vendor/leaflet.js?v=4499"></script>
+<script src="/js/spacenet/partners/types.js?v=4499"></script>
+<script src="/js/spacenet/partners/client.js?v=4499"></script>
+<script src="/js/spacenet/app.js?v=4499"></script>
+<script src="/js/spacenet/auth.js?v=4499"></script>
 </body>
 </html>
