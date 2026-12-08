@@ -1,5 +1,5 @@
 /*
- * SpaceNet 4498
+ * SpaceNet 4500
  *
  * Astranov Script is the project's name for this stack:
  * - JavaScript for the SpaceNet browser app and Node.js API handlers.
@@ -11,7 +11,7 @@
  */
 (function () {
   "use strict";
-  var VER = "4498";
+  var VER = "4500";
   var INTRO_MS = 13000;
   var LAND = [], BORDERS = [];
   function unpackLines(pack) {
@@ -1228,6 +1228,7 @@
       setDrawerHeight(newsReturnHeight || collapsedDrawerH());
       if (tile?.isConnected) tile.focus({preventScroll:true});
     });
+    // Rhodes uses the public-domain Natural Earth 1:10m Admin 0 geometry.
     countryOutlinesRequest=fetchJson("/js/spacenet/assets/country-outlines.json?v=" + VER,{signal:AbortSignal.timeout(6000)}).then(function (rows) {
       if (!Array.isArray(rows)) return;
       eventOutlines = rows;
@@ -1371,7 +1372,7 @@
       pitch: Math.max(-1.15, Math.min(1.15, (pt.lat * Math.PI) / 180))
     };
   }
-  var regionMap, regionLevel="", countryLayers, chosenNation, cityOutline, cityBoundaries;
+  var regionMap, regionLevel="", countryLayers, chosenNation, cityOutline, cityBoundaries, cityTaskArea, municipalityName, municipalityGeometry;
   var regionRequest=0, cityBoundaryRequest=0, regionFitting=false, countryZoom=4, municipalityPoint;
   function hideRegions() {
     regionLevel="";
@@ -1380,22 +1381,28 @@
     $("region-map").hidden=true;
     clearFleetMap();
   }
-  function focusCity(point) {
+  function focusCity(point, name, bounds, geometry) {
+    var polygons=geometry?.type==="Polygon" ? [geometry.coordinates] : geometry?.type==="MultiPolygon" ? geometry.coordinates : null;
+    cityTaskArea=name && bounds ? {name,bounds,polygons:polygons && JSON.stringify(polygons).length<75000 ? polygons : null} : null;
     hideRegions();
     openCity(point);
   }
   async function selectMunicipality(point) {
     var revision=++regionRequest;
     municipalityPoint=point;
+    municipalityName="";
+    municipalityGeometry=null;
     if(cityOutline){cityOutline.remove();cityOutline=null;}
     var params=new URLSearchParams({format:"jsonv2",lat:point.lat,lon:point.lng,zoom:10,polygon_geojson:1,polygon_threshold:0.001});
     var place=await fetchJson("https://nominatim.openstreetmap.org/reverse?"+params);
     if(revision!==regionRequest || regionLevel!=="National")return;
+    municipalityName=place?.name || "";
     var geometry=place?.geojson;
+    municipalityGeometry=geometry;
     regionFitting=true;
     if(geometry && ["Polygon","MultiPolygon"].includes(geometry.type)){
       cityOutline=L.geoJSON(geometry,{style:{color:"#5ff5ff",fillOpacity:.18},bubblingMouseEvents:false}).addTo(regionMap);
-      cityOutline.on("click",e=>focusCity(e.latlng));
+      cityOutline.on("click",e=>focusCity(e.latlng,municipalityName,cityOutline.getBounds(),municipalityGeometry));
       regionMap.fitBounds(cityOutline.getBounds(),{padding:[35,70],maxZoom:11,animate:false});
     }else{
       cityOutline=L.circleMarker(point,{radius:7,color:"#5ff5ff",bubblingMouseEvents:false}).addTo(regionMap).on("click",()=>focusCity(point));
@@ -1425,7 +1432,7 @@
         layer.bindTooltip(label);
         layer.on("click",function (event) {
           L.DomEvent.stopPropagation(event.originalEvent);
-          focusCity(event.latlng);
+          focusCity(event.latlng,feature.properties.name,layer.getBounds(),feature.geometry);
         });
       }
     }).addTo(regionMap);
@@ -1461,7 +1468,7 @@
         setDrawerHeight(collapsedDrawerH());
         if(regionLevel==="National")selectMunicipality(e.latlng);
       });
-      regionMap.on("moveend",()=>{if(!regionFitting && regionLevel==="National")loadCityBoundaries();refreshFleetMap();});
+      regionMap.on("moveend",()=>{if(!regionFitting && regionLevel==="National")loadCityBoundaries();refreshFleetMap();queueTaskAreaRefresh();});
       regionMap.on("zoomend",()=>{
         if(regionFitting || !regionLevel)return;
         var zoom=regionMap.getZoom(),center=regionMap.getCenter();
@@ -1496,7 +1503,7 @@
       var pt=regionMap.getCenter();
       if(dir>0 && regionLevel==="International"){hideRegions();settleTier(2,pt);paintViewBtn();}
       else if(dir>0)showRegions(pt);
-      else if(regionLevel==="National" && municipalityPoint)focusCity(municipalityPoint);
+      else if(regionLevel==="National" && municipalityPoint)focusCity(municipalityPoint,municipalityName,cityOutline?.getBounds?.(),municipalityGeometry);
       else if(regionLevel==="National" && regionMap.getZoom()<8)regionMap.setView(aim || pt,8);
       else if(regionLevel==="National")selectMunicipality(pt);
       else {var country=eventCountry(pt);if(country)showRegions(pt,country);else say("Tap a country to focus its boundaries.");}
@@ -1925,6 +1932,7 @@
   function openCity(pt) {
     if(regionLevel)hideRegions();
     if (!pt || !isFinite(pt.lat) || !isFinite(pt.lng)) return;
+    if (cityTaskArea && !cityTaskArea.bounds.contains([pt.lat,pt.lng])) cityTaskArea=null;
     aim = { lat: pt.lat, lng: pt.lng };
     var el = $("city");
     if (!el || typeof L === "undefined") return;
@@ -1954,6 +1962,7 @@
         enrichVisibleShops();
         paintCityRadar();
         refreshFleetMap();
+        queueTaskAreaRefresh();
       });
       map.on("zoomend", function () {
         if (cityOn && !fittingRoute && map.getZoom() <= map.getMinZoom()) closeCity();
@@ -2784,6 +2793,7 @@
       outBtn.textContent = previous ? "Zoom out · " + previous : "Zoom out";
     }
     paintGpsDrawer();
+    queueTaskAreaRefresh();
   }
 
   function persistListing(row) {
@@ -3422,7 +3432,8 @@
     var drop = order.drop;
     var address = drop && (typeof drop.address==="string" && drop.address.trim() || [drop.name, reportCoordinates(drop)].filter(Boolean).join(" · "));
     var payment = {cash:"Cash on delivery",wallet:"SpaceNet wallet",card:"Credit or debit card",test_credit:"SpaceNet test credit"}[details.payment_method];
-    var paymentState = {paid:"Paid",pending:"Awaiting payment",due:"Due on delivery",failed:"Payment failed"}[details.payment_state];
+    var paymentState = order.state==="cancelled" ? (order.resolution?.refund_cents>0 ? "Test credit refunded" : "Order cancelled") :
+      {paid:"Paid",pending:"Awaiting payment",due:"Due on delivery",failed:"Payment failed"}[details.payment_state];
     var quote = order.route_quote;
     var distance = m=>(m/1000).toLocaleString("en-GB",{maximumFractionDigits:2})+" km";
     var fields = [
@@ -3461,7 +3472,7 @@
         '<button type="button" class="decline" data-act="decline" data-id="' + job.id + '">DECLINE</button>' +
         '<button type="button" class="accept" data-act="accept" data-id="' + job.id + '">ACCEPT</button></div>';
     } else if (job.shared) {
-      body = mode==="paid" ? trackingActions(job) : '<p>Awaiting checkout confirmation.</p>'+deliveryPaymentButton(job);
+      body = trackingActions(job);
     } else if (job.test) {
       body = '<button type="button" class="sheet-go primary" data-act="test-stage" data-id="' + escHtml(job.id) + '">' +
         testDeliveryStages[job.stage] + '</button>';
@@ -3476,7 +3487,7 @@
     upsertTab({ id: id, kind: "offer", title: title.slice(0, 16).toUpperCase(), html: html, min: false, jobId: job.id, mode: mode });
     paintDrawerContent();
     paintOfferHud();
-    openOfferDrawer();
+    if (hiddenOfferId!==job.id) openOfferDrawer();
   }
   function closeOffer(jobId) {
     clearOfferCountdown();
@@ -4953,10 +4964,11 @@
     var next={}, pending=[];
     var gps=Date.now()-gpsFixAt<45000 && recentGpsFix?.accuracy<=80 ? recentGpsFix : null;
     for (var row of trackedOrders) {
-      if (row.state!=="paid" || row.driver_account!==account || !row.vendor?.id) continue;
+      if (row.state!=="paid" || row.driver_account!==account || !row.vendor?.id || row.issue) continue;
       var prior=saved[row.id] || {};
       var record=next[row.id]={...prior};
       var phase, label, urgent;
+      if (dismissedDriverCard(row)) {next[row.id]=prior;continue;}
       if (row.picked_up_at) {
         phase="deliver";
         label="Customer awaiting delivery";
@@ -4984,15 +4996,19 @@
     if (JSON.stringify(saved)!==JSON.stringify(next)) recoveryWrite("delivery-attention",account,Object.keys(next).length ? next : null);
   }
   function trackingText(row) {
-    var states={waiting:"Looking for a driver",offered:"Offer sent to a driver",accepted:"Driver accepted",paid:"Driver assigned · checkout confirmed",done:"Delivery completed",pickup:"No driver is assigned. Choose pickup or try again.",collected_order:"Vendor pickup confirmed",payment_failed:"Payment failed"};
+    var states={waiting:"Looking for a driver",offered:"Offer sent to a driver",accepted:"Driver accepted",paid:"Driver assigned · checkout confirmed",done:"Delivery completed",pickup:"No driver is assigned. Choose pickup or try again.",collected_order:"Vendor pickup confirmed",payment_failed:"Payment failed",cancelled:"Order cancelled"};
     var text=states[row.state] || row.state;
     if(row.state==="accepted" && row.mine && row.details?.pricing==="route-v1") text=row.route_quote ? "Review and confirm delivery price" : "Calculating road distance";
     if(row.state==="paid") {
       var minutes=Math.ceil(VENDOR_PREP_MIN-(Date.now()-Date.parse(row.created))/60000);
       var action=deliveryAttention.find(item=>item.id===row.id)?.label;
-      text=action || (row.picked_up_at?"Driver on the way":row.ready_at?"Ready for pickup":minutes>0?"Awaiting pickup · estimated preparation "+minutes+" min":"Awaiting pickup");
+      var overdue=Date.now()-Date.parse(row.picked_up_at || row.created)>2700000;
+      text=action || (row.picked_up_at ? overdue?"Delivery overdue":"Driver on the way" :
+        overdue?"Pickup overdue":row.ready_at?"Ready for pickup":minutes>0?"Awaiting pickup · estimated preparation "+minutes+" min":"Awaiting pickup");
     }
-    if(row.driver && row.drop) text+=" · Driver "+Math.round(haversineKm(row.driver,row.drop)*1000)+" m from delivery";
+    if(row.issue && activeDelivery(row)) text="Problem reported · "+text;
+    var nextStop=row.picked_up_at?row.drop:row.vendor;
+    if(row.driver && nextStop && row.state==="paid") text+=" · Driver "+Math.round(haversineKm(row.driver,nextStop)*1000)+" m from "+(row.picked_up_at?"delivery":"vendor");
     return text;
   }
   function trackingMarkup(vendorId) {
@@ -5045,6 +5061,8 @@
     button.textContent=orders.length ? "Orders · "+orders.length : "Orders";
     paintOrderMapPins();
     shopMarks.concat(actorMarks).forEach(paintNoticePin);
+    if ($("sn-task-manager") && taskArea?.account!==account) refreshTaskArea(true);
+    paintTaskDeliveries();
     var list=$("dispatch-order-list");
     if (!list) return;
     var html='<p class="note" role="status">'+escHtml(dispatchConnectionFailed ? dispatchConnectionMessage : dispatchMessage || (driverAvailable()
@@ -5054,26 +5072,216 @@
     if(list.__snHTML!==html){list.__snHTML=html;list.innerHTML=html;}
   }
   function openDispatchOrders() {
-    showDrawerPlacement("Delivery orders", '<div id="dispatch-order-list"></div>'+driverLocationControls()+
+    showDrawerPlacement("Delivery orders", '<button class="sheet-go" data-act="task-manager">Task Manager</button><div id="dispatch-order-list"></div>'+driverLocationControls()+
       (!SNAuth.activeRoles().driver ? '<button class="sheet-go" data-act="enable-delivery">Enable delivery driver</button>' : ''),true);
     paintDispatchOrders();
     fitPendingDrawer($("sheet").firstElementChild);
   }
+  var taskTopics={news:["News","latest news"],arts:["Arts and culture","arts culture"],weather:["Weather","weather forecast"],
+    alerts:["Alerts","emergency alerts"],conflicts:["Conflicts","conflict security"],tech:["Technology breakthroughs","technology breakthroughs"]};
+  var taskArea=null, taskAreaTimer;
+  function taskBounds(bounds) {
+    var west=bounds.getWest(), east=bounds.getEast(), wrap=lng=>((lng+180)%360+360)%360-180;
+    return [Math.max(-90,bounds.getSouth()),east-west>=360?-180:wrap(west),Math.min(90,bounds.getNorth()),
+      east-west>=360?180:wrap(east)].map(value=>Number(value.toFixed(4)));
+  }
+  function currentTaskArea() {
+    if (cityOn && map) {
+      var city=centeredTaskCity(), center=map.getCenter(), country=eventCountry(center)?.[0] || "";
+      var scope={level:"city",bounds:taskBounds(city?.bounds || map.getBounds())};
+      if (city?.polygons) scope.polygons=city.polygons;
+      return {scope,title:city?.name ? "City · "+city.name : "City · visible street map",
+        locality:city?.name || "",country,center};
+    }
+    if (regionLevel==="National" && chosenNation) {
+      var boxes=chosenNation[1].map(poly=>poly[0]);
+      return {scope:{level:"national",bounds:[Math.min(...boxes.map(box=>box[1])),Math.min(...boxes.map(box=>box[0])),
+        Math.max(...boxes.map(box=>box[3])),Math.max(...boxes.map(box=>box[2]))],polygons:chosenNation[1].map(poly=>poly[1])},
+        title:"National · "+chosenNation[0],locality:chosenNation[0]};
+    }
+    if (regionLevel==="International" && regionMap) {
+      return {scope:{level:"international",bounds:taskBounds(regionMap.getBounds())},title:"International · visible regional map",
+        locality:eventCountry(regionMap.getCenter())?.[0] || "International"};
+    }
+    return {scope:{level:"global"},title:"Global",locality:""};
+  }
+  function centeredTaskCity() {
+    return cityTaskArea?.bounds.contains(map.getCenter()) ? cityTaskArea : null;
+  }
+  function taskIncludesPoint(scope, point) {
+    if (scope.level==="global") return true;
+    if (!point) return false;
+    var [south,west,north,east]=scope.bounds;
+    return point.lat>=south && point.lat<=north &&
+      (west<=east ? point.lng>=west && point.lng<=east : point.lng>=west || point.lng<=east) &&
+      (!scope.polygons || scope.polygons.some(([perimeter,...holes])=>insideCountryRing(point,perimeter) &&
+        !holes.some(ring=>insideCountryRing(point,ring))));
+  }
+  function paintTaskDeliveries() {
+    var target=$("sn-area-deliveries");
+    if (!target || !taskArea) return;
+    var orders=checkoutAccount() && trackingAccount===checkoutAccount() ? trackedOrders.filter(row=>
+      (activeDelivery(row) || row.state==="payment_failed") && taskIncludesPoint(taskArea.scope,row.vendor)) : [];
+    var html=orders.slice(0,20).map(row=>'<button type="button" class="sheet-go tracking-order" data-act="track-order" data-id="'+escHtml(row.id)+'">'+
+      escHtml(row.vendor.name)+" · "+escHtml(trackingText(row))+'</button>').join("") ||
+      '<p class="note">'+(checkoutAccount()?"No open delivery orders in this area.":"Sign in to see delivery orders.")+'</p>';
+    if (target.__content!==html) {target.__content=html;target.innerHTML=html;}
+  }
+  function taskNewsPreferences(level) {
+    return recoveryRead("task-news-"+level,checkoutAccount() || "guest") || {};
+  }
+  async function loadTaskNews(area) {
+    var topic=$("sn-task-topic").value, output=$("sn-task-articles"), serial=++area.newsRevision;
+    var preference=taskNewsPreferences(area.scope.level)[topic];
+    $("sn-task-weight").value=String(preference || 0);
+    output.textContent="Loading stories…";
+    if (area.scope.level==="city" && !area.locality) {
+      area.place ||= fetchJson("/api/find?reverse=1&lat="+area.center.lat.toFixed(2)+"&lng="+area.center.lng.toFixed(2),
+        {signal:AbortSignal.timeout(8500)});
+      var place=await area.place;
+      if (typeof place?.locality==="string") area.locality=place.locality.slice(0,65);
+    }
+    if (taskArea!==area || !output.isConnected || serial!==area.newsRevision) return;
+    var placeName=[area.locality,area.country].filter(Boolean).join(", ");
+    $("sn-task-news-area").textContent=placeName ? "Stories for "+placeName : area.scope.level==="city" ? "City name unavailable · showing worldwide stories" : "Worldwide stories";
+    var query=[placeName,taskTopics[topic][1]].filter(Boolean).join(" ");
+    var result=await fetchJson("/api/news?q="+encodeURIComponent(query),{signal:AbortSignal.timeout(8500)});
+    if (taskArea!==area || !output.isConnected || serial!==area.newsRevision) return;
+    output.innerHTML=(result?.articles || []).filter(row=>/^https:\/\/news\.google\.com\/rss\/articles\//.test(row.link))
+      .slice(0,preference>0?8:preference<0?1:4).map(row=>'<a class="news-desk-clip" href="'+escHtml(row.link)+'" target="_blank" rel="noopener noreferrer"><span>'+
+        escHtml(row.title)+'<small>'+escHtml(row.source)+'</small></span></a>').join("") ||
+      '<p class="note">'+(result ? "No stories found for this topic and area." : "News sources are temporarily unavailable.")+'</p>';
+  }
+  async function refreshTaskArea(force) {
+    var panel=$("sn-task-manager");
+    if (!panel) return;
+    var area=currentTaskArea(), key=JSON.stringify(area.scope), account=checkoutAccount();
+    if (!force && taskArea?.key===key && taskArea.account===account) return;
+    var sameLevel=taskArea?.scope.level===area.scope.level;
+    var prefs=taskNewsPreferences(area.scope.level);
+    area.key=key;area.account=account;area.newsRevision=0;
+    taskArea=area;
+    $("sn-task-area").textContent=area.title;
+    if (!sameLevel) $("sn-task-topic").value=Object.keys(taskTopics).sort((a,b)=>(prefs[b]||0)-(prefs[a]||0))[0];
+    paintTaskDeliveries();
+    loadTaskNews(area);
+    var metrics=$("sn-task-metrics");
+    metrics.textContent=account?"Loading area statistics…":"Sign in to see area statistics.";
+    if (!account) return;
+    var data=await testCheckoutRequest({action:"area_stats",details:area.scope});
+    if (taskArea!==area || !panel.isConnected || account!==checkoutAccount()) return;
+    if (!data.ok || !Number.isFinite(data.tasks)) {
+      metrics.textContent="Area statistics are unavailable. Use Refresh to try again.";
+      return;
+    }
+    var amounts=new Intl.NumberFormat(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
+    metrics.innerHTML='<p class="note">'+(data.network?"Network activity":"Your activity")+
+      ' · Last 30 days, plus older open tasks. Turnover is completed prepaid sales.</p><dl class="delivery-brief">'+
+      [["Tasks created",data.tasks],["Completed",data.completed],["Pending",data.pending],["Problems",data.problems],["Delayed",data.delayed],
+        ["Gross turnover",amounts.format(data.turnover)+" AV€"],["Completed test volume",amounts.format(data.test_cents/100)+" test AV€"]]
+        .map(([label,value])=>'<dt>'+label+'</dt><dd>'+escHtml(value)+'</dd>').join("")+'</dl>';
+  }
+  function queueTaskAreaRefresh() {
+    if (!$("sn-task-manager")) return;
+    clearTimeout(taskAreaTimer);
+    taskAreaTimer=setTimeout(()=>refreshTaskArea(false),350);
+  }
+  function openTaskManager() {
+    taskArea=null;
+    showDrawerPlacement("Task Manager",'<div id="sn-task-manager"><header><b id="sn-task-area"></b> '+
+      '<button class="sheet-go" type="button" id="sn-task-refresh">Refresh</button></header>'+
+      '<section class="profile-section" aria-label="Area statistics"><div id="sn-task-metrics" aria-live="polite"></div></section>'+
+      '<section class="profile-section"><h3>Open delivery orders</h3><div id="sn-area-deliveries"></div>'+
+      (checkoutAccount()?'<button class="sheet-go" data-act="hold-open">Open prepaid order payments</button>':"")+
+      '</section><section class="profile-section"><h3>News and content</h3><div class="radar-controls">'+
+      '<label><span id="sn-task-topic-label">Content</span><select id="sn-task-topic" aria-labelledby="sn-task-topic-label">'+Object.entries(taskTopics).map(([key,[label]])=>'<option value="'+key+'">'+label+'</option>').join("")+'</select></label>'+
+      '<label><span id="sn-task-weight-label">Show in this view</span><select id="sn-task-weight" aria-labelledby="sn-task-weight-label"><option value="1">More</option><option value="0">Standard</option><option value="-1">Less</option></select></label></div>'+
+      '<p id="sn-task-news-area" class="note"></p><div id="sn-task-articles" aria-live="polite"></div></section></div>',true);
+    $("sn-task-refresh").onclick=()=>refreshTaskArea(true);
+    $("sn-task-topic").onchange=()=>loadTaskNews(taskArea);
+    $("sn-task-weight").onchange=function () {
+      var level=taskArea.scope.level, prefs=taskNewsPreferences(level);
+      prefs[$("sn-task-topic").value]=Number(this.value);
+      recoveryWrite("task-news-"+level,checkoutAccount() || "guest",prefs);
+      loadTaskNews(taskArea);
+    };
+    refreshTaskArea(true);
+  }
   function trackingActions(row) {
     var account=checkoutAccount(), id=escHtml(row.id);
+    var resolution=row.can_report || row.can_cancel
+      ? ' <button type="button" class="sheet-go" data-act="delivery-resolve" data-id="'+id+'">'+(row.issue?"View reported problem":"Problem or cancellation")+'</button>' : "";
+    var issue=row.issue && activeDelivery(row) ? '<p class="note">Reported problem · '+escHtml(row.issue.reason)+'</p>' : "";
     if (row.state==="paid" && row.driver_account===account) {
-      return row.picked_up_at
+      var guidance=row.picked_up_at ? "Confirm completion after handing the order to the customer." :
+        "Go to the vendor. Confirm pickup after receiving the items."+(resolution?" If pickup can’t happen, use the resolution options below.":"");
+      return '<p class="note">'+guidance+'</p>'+issue+(row.picked_up_at
         ? '<button class="sheet-go primary" data-act="dispatch-complete" data-id="'+id+'">Confirm delivery completed</button>'
-        : '<button class="sheet-go primary" data-act="dispatch-collect" data-id="'+id+'">Picked up from vendor</button>';
+        : '<button class="sheet-go primary" data-act="dispatch-collect" data-id="'+id+'">Picked up from vendor</button>')+resolution;
     }
     if (row.state==="paid" && row.vendor_account===account && !row.picked_up_at && !row.ready_at) {
-      return '<button class="sheet-go primary" data-act="dispatch-ready" data-id="'+id+'">Mark ready for pickup</button>';
+      return '<button class="sheet-go primary" data-act="dispatch-ready" data-id="'+id+'">Mark ready for pickup</button>'+resolution;
     }
-    if(row.state==="accepted") return deliveryPaymentButton(row);
-    return row.mine && ["waiting","pickup"].includes(row.state)
-      ? '<button class="sheet-go" data-act="dispatch-pickup" data-id="'+escHtml(row.id)+'">Choose pickup</button>'+
-        (row.state==="pickup" ? '<button class="sheet-go primary" data-act="dispatch-retry_delivery" data-id="'+escHtml(row.id)+'">Find a driver again</button>' : "")
-      : "";
+    if(row.state==="accepted") return issue+deliveryPaymentButton(row)+resolution;
+    if (row.mine && ["waiting","pickup"].includes(row.state)) {
+      return '<button class="sheet-go" data-act="dispatch-pickup" data-id="'+id+'">Choose pickup</button>'+
+        (row.state==="pickup" ? '<button class="sheet-go primary" data-act="dispatch-retry_delivery" data-id="'+id+'">Find a driver again</button>' : "")+resolution;
+    }
+    return issue+resolution;
+  }
+  function dismissedDriverCard(row) {
+    var saved=recoveryRead("dismissed-driver-order",checkoutAccount());
+    return saved?.id===row.id && saved.state===row.state && saved.picked_up_at===(row.picked_up_at || null) && saved.ready_at===(row.ready_at || null);
+  }
+  function openDeliveryResolution(row) {
+    if (!row?.can_report && !row?.can_cancel) return;
+    showDrawerPlacement("Resolve "+row.vendor.name,
+      '<p class="note">'+(row.can_cancel
+        ? row.state==="paid" ? "Cancelling closes this order and returns its original test credit to the buyer." : "Cancelling permanently closes this unpaid order."
+        : "Report what happened so an administrator can review the order. The order remains open during review.")+'</p>'+
+      '<form id="sn-delivery-resolution" class="test-form"><label>What happened?<textarea class="field" name="reason" maxlength="400" required></textarea></label>'+
+      (row.can_report && !row.issue ? '<button type="submit" class="sheet-go" value="report_issue">Report problem</button>' : "")+
+      (row.can_cancel ? '<button type="submit" class="sheet-go primary" value="cancel_test">'+
+        (row.state==="paid"?"Cancel test order and return credit":"Cancel order")+'</button>' : "")+
+      '<button type="button" class="sheet-go" data-act="track-order" data-id="'+escHtml(row.id)+'">Back to order</button><p class="note" role="status"></p></form>',true);
+    var form=$("sn-delivery-resolution"), status=form.querySelector("[role=status]");
+    if (row.issue?.reason) form.elements.reason.value=row.issue.reason;
+    form.onsubmit=async function (event) {
+      event.preventDefault();
+      var action=event.submitter?.value;
+      var reason=form.elements.reason.value.trim();
+      if (!reason || !["cancel_test","report_issue"].includes(action)) return;
+      var buttons=form.querySelectorAll("button[type=submit]");
+      buttons.forEach(button=>button.disabled=true);
+      status.textContent="Saving…";
+      var account=checkoutAccount();
+      var result=await dispatchRequest(action,{id:row.id,reason});
+      if (account!==checkoutAccount()) return;
+      if (result.ok) {
+        await displayDispatch(result);
+        if (!form.isConnected) return;
+        if (result.resolution) {
+          if (orderRouteId===row.id) {clearDriverMark();clearRoute();}
+          showDrawerPlacement("Order closed",'<p role="status">'+(result.resolution.refund_cents>0
+            ? escHtml(testCoinText(result.resolution.refund_cents))+' in test credit returned to the buyer.'
+            : 'The order was cancelled.')+'</p>',true);
+        } else {
+          var updated=trackedOrders.find(order=>order.id===row.id);
+          if (updated?.can_cancel && !row.can_cancel) {
+            openDeliveryResolution(updated);
+            $("sn-delivery-resolution").querySelector("[role=status]").textContent="Problem recorded. You can now review and close the order.";
+          } else {
+            status.textContent="Problem reported for administrator review.";
+            event.submitter.remove();
+            buttons.forEach(button=>button.disabled=false);
+          }
+        }
+      } else {
+        buttons.forEach(button=>button.disabled=false);
+        status.textContent=result.error==="test_receipt_missing" ? "The test payment receipt is missing. This order remains open for review." :
+          result.error==="assignment_changed" ? "The order has changed. Open it again from Orders." : "Could not save this decision. The order remains unchanged.";
+      }
+    };
   }
   function deliveryPaymentButton(row) {
     var quote=row.route_quote;
@@ -5107,7 +5315,7 @@
     showDrawerPlacement(row.vendor.name,'<p role="status" id="tracking-details">'+escHtml(trackingText(row))+'</p><div id="tracking-brief">'+trackedDeliveryBrief(row)+'</div><div id="tracking-actions">'+trackingActions(row)+'</div>' +
       deliveryRouteButton(row)+orderPeerButtons(row),true);
     $("tracking-details").dataset.id=id;
-    if (row.drop && (!cityOn || orderRouteId!==row.id) && !fromMap) drawAcceptedRoute(row);
+    if (row.drop && row.state!=="cancelled" && (!cityOn || !fromMap && orderRouteId!==row.id)) drawAcceptedRoute(row);
   }
   async function displayDispatch(data) {
     if (data.dispatchRevision < renderedDispatch) return;
@@ -5170,8 +5378,10 @@
       var payload = assignment.payload;
       var position = driverPosition() || tracked?.driver;
       var phase = assignment.id + assignment.state + !!position + (tracked?.picked_up_at || "");
-      var key = phase + (assignment.route_quote?.fee_cents ?? "");
+      var key = phase + (assignment.route_quote?.fee_cents ?? "") + (assignment.issue?.at || "");
       driverAssignment = {...tracked,id:assignment.id,state:assignment.state,shared:true,
+        mine:assignment.mine ?? tracked?.mine,issue:assignment.issue ?? tracked?.issue,
+        can_report:assignment.can_report ?? tracked?.can_report, can_cancel:assignment.can_cancel ?? tracked?.can_cancel,
         vendor:payload.vendor,drop:payload.drop,driver_account:checkoutAccount(),driver:position,
         details:{...payload,...tracked?.details,payment_method:"test_credit",
           payment_state:assignment.state==="paid" ? "paid" : "pending"},
@@ -5191,10 +5401,10 @@
         throwOffer(job);
         startOfferCountdown(Math.max(1,Math.ceil((Date.parse(assignment.deadline)-Date.now())/1000)),refreshDispatch);
       } else {
-        var keepSelection = hiddenOfferId === job.id;
+        var keepSelection = hiddenOfferId === job.id || dismissedDriverCard(job);
         clearOfferCountdown(); pendingOffer=null; offerActiveId=job.id;
+        if (keepSelection) hiddenOfferId=job.id;
         paintActiveOfferCard(job,assignment.state);
-        if (keepSelection) { hiddenOfferId=job.id; paintDrawerContent(); }
         if (!keepSelection && (!cityOn || orderRouteId!==job.id || !dispatchView.startsWith(phase))) drawAcceptedRoute(job);
       }
       dispatchView=key;
@@ -6900,7 +7110,10 @@
     pullTxnsRemote();
     flushTransactions();
     function toggleDrawer() {
-      setDrawerHeight(d.classList.contains("open") ? collapsedDrawerH() : maxDrawerH());
+      if (!d.classList.contains("open") && !$("sheet").children.length && $("active-offer-section").hidden &&
+        !radarExpanded && $("sn-resource-dialog").hidden && !$("sn-sheet").classList.contains("on")) {
+        openTaskManager();
+      } else setDrawerHeight(d.classList.contains("open") ? collapsedDrawerH() : maxDrawerH());
     }
     handle.addEventListener("click", function (e) {
       if (e.detail === 0 || e.pointerType === "touch") toggleDrawer();
@@ -7318,6 +7531,7 @@
       '<p class="note" id="home-update-status" role="status"></p></section>' +
       '<section class="profile-section"><button class="home-update-button" data-act="home-install">Install and connected devices · AV€</button></section>' +
       '<section class="profile-section"><button class="home-update-button" data-act="home-news">News and crawlers</button></section>' +
+      '<section class="profile-section"><button class="home-update-button" data-act="task-manager">Task Manager</button></section>' +
       (globalViewActive() ? '<section class="profile-section"><button class="home-update-button" data-act="globe-options">Globe layers</button></section>' : '') +
       '</article>';
   }
@@ -8058,14 +8272,30 @@
       }
       if (["dispatch-pickup","dispatch-complete","dispatch-collect","dispatch-ready","dispatch-retry_delivery"].includes(act)) {
         t.disabled=true;
-        submitDeliveryTransition(act.slice("dispatch-".length),{id:id}).then(function(result){
-          if (!result.ok) {t.disabled=false;orderGuidance("Could not update the order. Check its status and retry.");return;}
+        submitDeliveryTransition(act.slice("dispatch-".length),{id:id}).then(async function(result){
+          if (!result.ok) {
+            t.disabled=false;
+            orderGuidance(result.error==="picked_up_required" ? "Confirm pickup at the vendor before closing this delivery." :
+              "Could not update the order. Check its status and retry.");
+            return;
+          }
           if(act==="dispatch-pickup") {dismissDrawerPlacement();say("Pickup order confirmed.");}
-          displayDispatch(result);
+          await displayDispatch(result);
+          if(act==="dispatch-complete") showDrawerPlacement("Delivery completed",'<p role="status">The order is closed.</p>',true);
         });
       }
-      if (act==="hide-active-offer"){hiddenOfferId=offerActiveId;paintDrawerContent();}
+      if (act==="hide-active-offer"){
+        hiddenOfferId=offerActiveId;
+        if (driverAssignment?.id===offerActiveId && ["paid","accepted"].includes(driverAssignment.state)) {
+          var {id:orderId,state,picked_up_at=null,ready_at=null}=driverAssignment;
+          recoveryWrite("dismissed-driver-order",checkoutAccount(),{id:orderId,state,picked_up_at,ready_at});
+          fitPendingDrawer();
+        }
+        paintDrawerContent();
+      }
       if (act === "track-order") openTrackedOrder(id);
+      if (act === "delivery-resolve") openDeliveryResolution(driverAssignment?.id===id ? driverAssignment : trackedOrders.find(row=>row.id===id));
+      if (act === "task-manager") openTaskManager();
       if (act === "delivery-route") {
         var delivery=driverAssignment?.id===id ? driverAssignment : trackedOrders.find(row=>row.id===id) || inspectedOrder;
         if(delivery?.id===id) drawAcceptedRoute(delivery);
@@ -9584,7 +9814,7 @@
     finishPayPalReturn();
     refreshStartupShell();
     findClaimMatches(false);
-    window.__SN_4498 = true;
+    window.__SN_4500 = true;
     window.SN = {
       talk: talk, say: say, cam: cam,
       getMap: function () { return map; },
