@@ -8,8 +8,8 @@
       "headers": [
         {"key": "Cache-Control", "value": "no-store, no-cache, must-revalidate"},
         {"key": "Pragma", "value": "no-cache"},
-        {"key": "X-Astranov-Build", "value": "4502"},
-        {"key": "X-Astranov-Ship", "value": "4502-voice-map-spaces"}
+        {"key": "X-Astranov-Build", "value": "4503"},
+        {"key": "X-Astranov-Ship", "value": "4503-voice-shell"}
       ]
     },
     {
@@ -17,8 +17,8 @@
       "headers": [
         {"key": "Cache-Control", "value": "no-store, no-cache, must-revalidate"},
         {"key": "Pragma", "value": "no-cache"},
-        {"key": "X-Astranov-Build", "value": "4502"},
-        {"key": "X-Astranov-Ship", "value": "4502-voice-map-spaces"}
+        {"key": "X-Astranov-Build", "value": "4503"},
+        {"key": "X-Astranov-Ship", "value": "4503-voice-shell"}
       ]
     },
     {
@@ -59,6 +59,8 @@
     {"source": "/hostnet/", "destination": "/servernet", "permanent": false}
   ],
   "rewrites": [
+    {"source": "/js/runtime/assistant.js", "destination": "/js/spacenet/assistant.js"},
+    {"source": "/js/runtime/map-spaces.js", "destination": "/js/spacenet/map-spaces.js"},
     {"source": "/", "has": [{"type": "host", "value": "datanet.astranov.eu"}], "destination": "/datanet/index.html"},
     {"source": "/index.html", "has": [{"type": "host", "value": "datanet.astranov.eu"}], "destination": "/datanet/index.html"},
     {"source": "/", "has": [{"type": "host", "value": "servernet.astranov.eu"}], "destination": "/servernet/index.html"},
