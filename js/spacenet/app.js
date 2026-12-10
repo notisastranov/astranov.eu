@@ -1,5 +1,5 @@
 /*
- * SpaceNet 4501
+ * SpaceNet 4502
  *
  * Astranov Script is the project's name for this stack:
  * - JavaScript for the SpaceNet browser app and Node.js API handlers.
@@ -11,7 +11,7 @@
  */
 (function () {
   "use strict";
-  var VER = "4501";
+  var VER = "4502";
   var INTRO_MS = 13000;
   var LAND = [], BORDERS = [];
   function unpackLines(pack) {
@@ -2126,6 +2126,7 @@
     say(instruction);
   }
   function chooseWorkspacePoint(point) {
+    if (captureMapSpacePoint(point)) return true;
     if (!drawerPointPicker) return false;
     var finish = drawerPointPicker;
     resetMapDrawer();
@@ -2151,6 +2152,7 @@
     else setDrawerHeight(Math.max(offerDrawerH(), drawerH));
   }
   function clearDrawerPlacement() {
+    clearMapSpaceView();
     drawerPlacement = "";
     drawerBeforePlacement = null;
     if (map && plotMark) {
@@ -3796,7 +3798,7 @@
   var fittingRoute = false;
   var routeFreeZoom=false;
   function fitOfferRoute() {
-    if(routeFreeZoom || gpsDriving || $("sn-gps-controls"))return;
+    if(routeFreeZoom || gpsDriving || mapSpaceView || $("sn-gps-controls"))return;
     if (!map || typeof L === "undefined") return;
     var topEl = visRect($("top"));
     var drawer = visRect($("drawer"));
@@ -4769,18 +4771,335 @@
   function canManageStorefront(shop) {
     return !!shop.storefrontManage && shop.storefrontAccount===checkoutAccount();
   }
+  var mapSpaceView=null;
+  var spaceKinds={car:"Car space",boat:"Boat berth",space:"Bookable space"};
+  var spaceDimensions={car:[2.5,5,.25,6],boat:[4,12,1.5,6],space:[3,3,.5,2]};
+  function clearMapSpaceView() {
+    if (!mapSpaceView) return;
+    mapSpaceView.layers.remove();
+    mapSpaceView=null;
+    $("city").classList.remove("picking-workspace-point");
+  }
+  function spaceLabel(space) {
+    return space.label+" · "+space.width+" × "+space.length+" m";
+  }
+  function renderMapSpaces(view) {
+    view.layers.clearLayers();
+    var boundary=view.boundary;
+    if (boundary.length) {
+      (boundary.length>=3 && view.mode!=="boundary" ? L.polygon : L.polyline)(boundary,
+        {color:"#75caff",weight:2,fillOpacity:.08,dashArray:"5 4",interactive:false}).addTo(view.layers);
+      if (view.mode==="boundary") boundary.forEach(point=>L.circleMarker(point,{radius:3,color:"#a6f1ff",interactive:false}).addTo(view.layers));
+    }
+    for (var unit of view.spaces) {
+      var available=!view.unavailable.has(unit.id);
+      var marker=L.polygon(unit.outline,{color:!available?"#687c91":unit.id===view.selected?"#effaff":"#4df0ff",
+        weight:unit.id===view.selected?3:1.5,fillOpacity:available?.26:.13,interactive:!view.mode,bubblingMouseEvents:false});
+      var description=document.createElement("span");
+      description.textContent=spaceLabel(unit)+(available?"":" · Booked for these times");
+      marker.bindTooltip(description);
+      marker.on("click",event=>{
+        if (event.originalEvent) L.DomEvent.stop(event.originalEvent);
+        if (!available) {view.status.textContent="This space is booked for those times.";return;}
+        view.select(unit.id);
+      }).addTo(view.layers);
+    }
+    $("city").classList.toggle("picking-workspace-point",!!view.mode);
+  }
+  function frameMapSpaces(view) {
+    if (!cityOn || !map || !view.boundary.length) return;
+    var top=$("top").getBoundingClientRect().bottom+12, bottom=innerHeight-$("drawer").getBoundingClientRect().top+12;
+    if (top+bottom>innerHeight-30) return;
+    var points=view.boundary.length>=3 ? view.boundary : view.spaces.flatMap(unit=>unit.outline);
+    if (!points.length) return;
+    map.fitBounds(L.latLngBounds(points),{maxZoom:19,paddingTopLeft:[32,top],paddingBottomRight:[32,bottom],animate:false});
+  }
+  function captureMapSpacePoint(point) {
+    var view=mapSpaceView;
+    if (!view?.mode || !view.root.isConnected) return false;
+    var target=[point.lat,point.lng].map(number=>Number(number.toFixed(7)));
+    if (view.mode==="boundary") {
+      if (view.boundary.length>=48) {view.status.textContent="Use up to 48 boundary points.";return true;}
+      if (!view.boundary.some(p=>p[0]===target[0] && p[1]===target[1])) view.boundary.push(target);
+      view.status.textContent=view.boundary.length+" corners selected. Choose Finish boundary when ready.";
+    } else {
+      var unit=view.makeUnit(target);
+      if (!unit) {view.status.textContent="Check the dimensions before placing a space.";return true;}
+      view.spaces.push(unit);
+      view.mode="";
+      view.select(unit.id);
+      view.status.textContent="Space placed. Add more or save the layout.";
+    }
+    view.paint();
+    return true;
+  }
+  function mapSpaceError(code) {
+    return {
+      layout_changed:"The saved layout changed. Reopen it before continuing.",
+      spaces_overlap_or_outside:"Spaces must be inside the boundary and cannot overlap.",
+      reserved_spaces_changed:"This edit moves or removes a space with a future reservation.",
+      invalid_times:"Choose a future period of 15 minutes to 60 days.",
+      layout_missing:"This listing does not have a saved layout."
+    }[code] || storefrontError(code);
+  }
+  function mapLayoutCommand(view,command) {
+    var order=SpaceNetMapSpaces.command(command);
+    if (!order) {view.status.textContent="Try “fit 20 cars”, “100 boats”, or “10 spaces”.";return view.status.textContent;}
+    var fields=view.root.elements;
+    if (fields.kind.value!==order.kind) {fields.kind.value=order.kind;view.setDefaults();}
+    fields.count.value=order.count;
+    return view.bulk();
+  }
+  async function openMapSpaceEditor(shop,instruction) {
+    if (!canManageStorefront(shop) || ![shop.lat,shop.lng].every(Number.isFinite)) return;
+    if (!cityOn) openCity(shop);
+    showDrawerPlacement("Draw bookable spaces · "+shop.name,
+      '<form class="test-form" id="sn-map-space-editor"><p class="note">Mark the area on the map, then place spaces or fit a layout.</p>'+
+      '<div><button class="sheet-go" type="button" value="boundary">Draw boundary</button> <button class="sheet-go" type="button" value="undo">Undo corner</button> '+
+      '<button class="sheet-go" type="button" value="finish">Finish boundary</button></div>'+
+      '<label>Space type<select class="field" name="kind">'+Object.entries(spaceKinds).map(([id,label])=>'<option value="'+id+'">'+label+'</option>').join("")+'</select></label>'+
+      '<div class="radar-controls"><label>Width (m)<input class="field" type="number" name="width" min=".5" max="100" step=".1" required></label>'+
+      '<label>Length (m)<input class="field" type="number" name="length_m" min=".5" max="200" step=".1" required></label>'+
+      '<label>Bearing (°)<input class="field" type="number" name="bearing" min="0" max="359" value="0" required></label>'+
+      '<label>Price per hour (€)<input class="field" type="number" name="price" min="0" max="9999.99" step=".01" value="0" required></label></div>'+
+      '<div><button class="sheet-go" type="button" value="place">Place one on the map</button> '+
+      '<button class="sheet-go" type="button" value="update">Update selected space</button> '+
+      '<button class="sheet-go" type="button" value="remove">Remove selected space</button></div>'+
+      '<label>Selected space<select class="field" name="space" aria-label="Selected space"></select></label>'+
+      '<details><summary>Fit multiple spaces</summary><label>Describe the layout<input class="field" name="instruction" maxlength="120" placeholder="Fit 20 cars"></label>'+
+      '<div class="radar-controls"><label>Count<input class="field" type="number" name="count" min="1" max="160" value="20"></label>'+
+      '<label>Side gap (m)<input class="field" type="number" name="gap" min=".1" max="50" step=".05"></label>'+
+      '<label>Access aisle between rows (m)<input class="field" type="number" name="aisle" min=".1" max="100" step=".1"></label></div>'+
+      '<button class="sheet-go" type="button" value="bulk">Generate layout</button></details>'+
+      '<p class="note" role="status">Loading layout…</p><button class="sheet-go primary" type="submit" disabled>Save layout</button> '+
+      '<button class="sheet-go" type="button" data-act="storefront-back">Back to storefront</button></form>',true);
+    var root=$("sn-map-space-editor"), fields=root.elements, status=root.querySelector("[role=status]");
+    var response=await commerceRequest("map_get",{vendor:shop.id});
+    if (!root.isConnected) return;
+    if (!response?.ok || !response.can_manage || !cityOn || !map) {status.textContent="The layout editor is unavailable for this listing.";return;}
+    var plan=response.plan || {boundary:[],spaces:[],revision:0};
+    var view={shop,root,status,layers:L.layerGroup().addTo(map),boundary:plan.boundary,spaces:plan.spaces,
+      revision:plan.revision,selected:"",mode:"",unavailable:new Set()};
+    mapSpaceView=view;
+    function config() {
+      return {width:Number(fields.width.value),length:Number(fields.length_m.value),bearing:Number(fields.bearing.value),
+        price:Math.round(Number(fields.price.value)*100),kind:fields.kind.value};
+    }
+    function makeUnit(outline,settings,label,id=crypto.randomUUID()) {
+      return {id,label,kind:settings.kind,width:settings.width,length:settings.length,bearing:settings.bearing,
+        rate_cents:settings.price,outline};
+    }
+    view.setDefaults=function() {
+      var [width,length,gap,aisle]=spaceDimensions[fields.kind.value];
+      fields.width.value=width;fields.length_m.value=length;fields.gap.value=gap;fields.aisle.value=aisle;
+    };
+    view.makeUnit=function(point) {
+      var settings=config(), outline=SpaceNetMapSpaces.outline(point,settings.width,settings.length,settings.bearing);
+      if (outline.length) return makeUnit(outline,settings,spaceKinds[settings.kind]+" "+(view.spaces.length+1));
+    };
+    view.select=function(id) {
+      view.selected=id;
+      var unit=view.spaces.find(row=>row.id===id);
+      if (unit) {
+        fields.kind.value=unit.kind;view.setDefaults();
+        fields.width.value=unit.width;fields.length_m.value=unit.length;fields.bearing.value=unit.bearing || 0;
+        fields.price.value=unit.rate_cents/100;
+      }
+      view.paint();
+    };
+    view.paint=function() {
+      fields.space.replaceChildren(new Option("Select a space",""),...view.spaces.map(unit=>new Option(spaceLabel(unit),unit.id)));
+      fields.space.value=view.selected;
+      root.querySelector("[value=place]").disabled=view.boundary.length<3 || view.spaces.length>=160;
+      root.querySelector("[value=update]").disabled=root.querySelector("[value=remove]").disabled=!view.selected;
+      root.querySelector("[value=undo]").disabled=view.mode!=="boundary" || !view.boundary.length;
+      root.querySelector("[value=finish]").disabled=view.mode!=="boundary" || view.boundary.length<3;
+      root.querySelector("[type=submit]").disabled=!!view.mode || view.boundary.length<3 || !view.spaces.length;
+      renderMapSpaces(view);
+    };
+    view.bulk=function() {
+      if (view.mode==="boundary" || !SpaceNetMapSpaces.boundaryIsValid(view.boundary)) {
+        status.textContent="Draw and finish a valid boundary first.";return status.textContent;
+      }
+      var settings=config(), count=Number(fields.count.value);
+      var layouts=SpaceNetMapSpaces.layout(view.boundary,{...settings,count,gap:Number(fields.gap.value),aisle:Number(fields.aisle.value)});
+      if (!layouts.length) {status.textContent="No spaces fit with those dimensions, gaps and aisle. Adjust the settings.";return status.textContent;}
+      view.mode="";view.selected="";
+      view.spaces=layouts.map((outline,index)=>makeUnit(outline,settings,spaceKinds[settings.kind]+" "+(index+1)));
+      view.paint();
+      status.textContent=layouts.length===count ? "Drafted "+count+" spaces. Check the aisles and save." :
+        "Only "+layouts.length+" of "+count+" fit. Adjust the dimensions or area, or save this draft.";
+      return status.textContent;
+    };
+    fields.kind.onchange=view.setDefaults;
+    fields.space.onchange=()=>view.select(fields.space.value);
+    root.onclick=function(event) {
+      var action=event.target.closest('button[type="button"]')?.value;
+      if (action==="boundary") {
+        view.boundary=[];view.mode="boundary";status.textContent="Tap at least three boundary corners, in order.";
+      } else if (action==="undo" && view.mode==="boundary") {
+        view.boundary.pop();status.textContent=view.boundary.length+" corners selected.";
+      } else if (action==="finish") {
+        if (!SpaceNetMapSpaces.boundaryIsValid(view.boundary)) {status.textContent="Draw a non-crossing boundary with at least three corners.";return;}
+        view.mode="";status.textContent="Boundary ready. Place one space or fit a layout.";
+      } else if (action==="place") {
+        view.mode="place";status.textContent="Tap the center of the new space on the map.";
+      } else if (action==="update") {
+        var unit=view.spaces.find(row=>row.id===view.selected), settings=config();
+        if (!unit) return;
+        var center=unit.outline.reduce(([lat,lng],point)=>[lat+point[0]/4,lng+point[1]/4],[0,0]);
+        var outline=SpaceNetMapSpaces.outline(center,settings.width,settings.length,settings.bearing);
+        if (!outline.length) {status.textContent="Check the dimensions.";return;}
+        Object.assign(unit,makeUnit(outline,settings,unit.label,unit.id));
+        status.textContent="Space updated in the draft.";
+      } else if (action==="remove") {
+        view.spaces=view.spaces.filter(row=>row.id!==view.selected);view.selected="";
+        status.textContent="Space removed from the draft.";
+      } else if (action==="bulk") {
+        if (fields.instruction.value.trim()) mapLayoutCommand(view,fields.instruction.value);
+        else view.bulk();
+        return;
+      } else return;
+      view.paint();
+    };
+    root.onsubmit=async function(event){
+      event.preventDefault();
+      if (view.mode || !SpaceNetMapSpaces.boundaryIsValid(view.boundary) || !view.spaces.length) return;
+      var button=event.submitter;button.disabled=true;status.textContent="Saving layout…";
+      var saved=await commerceRequest("map_save",{vendor:shop.id,revision:view.revision,boundary:view.boundary,spaces:view.spaces});
+      if (mapSpaceView!==view || !root.isConnected) return;
+      button.disabled=false;
+      if (!saved?.ok) {status.textContent=mapSpaceError(saved?.error);return;}
+      shop.mapSpacePlan=saved.plan;view.revision=saved.plan.revision;
+      learnAssistantUse("bookings");
+      status.textContent=view.spaces.length+" bookable spaces saved.";
+    };
+    fields.kind.value=/marina|boat|harbou?r|λιμαν/i.test((shop.category || "")+" "+shop.name)?"boat":"car";
+    view.setDefaults();view.paint();frameMapSpaces(view);
+    status.textContent=view.spaces.length ? view.spaces.length+" saved spaces. Select one to edit." : "Draw a boundary to begin.";
+    if (instruction) {
+      root.querySelector("details").open=true;
+      fields.instruction.value=instruction;
+      mapLayoutCommand(view,instruction);
+    }
+  }
+  function localBookingTime(date) {
+    return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,16);
+  }
+  async function openMapSpaceBooking(shop) {
+    if (!cityOn && [shop.lat,shop.lng].every(Number.isFinite)) openCity(shop);
+    showDrawerPlacement("Book a mapped space · "+shop.name,
+      '<form class="test-form" id="sn-map-space-booking"><div class="test-times"><label>Start<input class="field" name="starts" type="datetime-local" required></label>'+
+      '<label>End<input class="field" name="ends" type="datetime-local" required></label></div><p class="note">Times use this device’s time zone. Payment is arranged with the vendor.</p>'+
+      '<button class="sheet-go" type="button" id="sn-map-space-check">Check availability</button>'+
+      '<label>Space<select class="field" name="space" aria-label="Space" required></select></label><p class="note" id="sn-map-space-price"></p>'+
+      '<button class="sheet-go primary" type="submit" disabled>Reserve this space</button> '+
+      '<button class="sheet-go" type="button" data-act="map-space-bookings">My space bookings</button>'+
+      '<p role="status" class="note">Loading map spaces…</p></form>',true);
+    var root=$("sn-map-space-booking"), fields=root.elements, status=root.querySelector("[role=status]");
+    var result=await commerceRequest("map_get",{vendor:shop.id});
+    if (!root.isConnected) return;
+    var plan=result?.plan;
+    if (!plan || !cityOn || !map) {status.textContent="This vendor has no bookable map layout.";return;}
+    var view={shop,root,status,layers:L.layerGroup().addTo(map),boundary:plan.boundary,spaces:plan.spaces,unavailable:new Set(),selected:""};
+    mapSpaceView=view;
+    var start=new Date(Date.now()+30*60000), end=new Date(start.getTime()+3600000);
+    fields.starts.value=localBookingTime(start);fields.ends.value=localBookingTime(end);
+    var reserve=root.querySelector('[type=submit]'), check=$("sn-map-space-check"), valid=null, requestCount=0;
+    function times() {
+      var start0=new Date(fields.starts.value), end0=new Date(fields.ends.value);
+      return Number.isFinite(start0.getTime()) && Number.isFinite(end0.getTime()) ?
+        {starts_at:start0.toISOString(),ends_at:end0.toISOString()} : null;
+    }
+    view.select=function(id) {
+      view.selected=id;fields.space.value=id;
+      var slot=view.spaces.find(unit=>unit.id===id);
+      var amount=$("sn-map-space-price");
+      amount.textContent=slot ? slot.rate_cents ? euroCents(slot.rate_cents)+" per started hour" : "Price on request" : "";
+      if (slot?.rate_cents && valid) amount.textContent+=" · estimated "+euroCents(Math.ceil((Date.parse(valid.ends_at)-Date.parse(valid.starts_at))/3600000)*slot.rate_cents);
+      reserve.disabled=!valid || !slot || view.unavailable.has(id);
+      renderMapSpaces(view);
+    };
+    function options() {
+      fields.space.replaceChildren(new Option("Choose a space",""),...view.spaces.map(unit=>{
+        var option=new Option(spaceLabel(unit)+(view.unavailable.has(unit.id)?" · Booked":""),unit.id);
+        option.disabled=view.unavailable.has(unit.id);return option;
+      }));
+      view.select(view.unavailable.has(view.selected)?"":view.selected);
+    }
+    fields.space.onchange=()=>view.select(fields.space.value);
+    for (var input of [fields.starts,fields.ends]) input.onchange=function() {
+      requestCount++;valid=null;view.unavailable.clear();options();status.textContent="Check availability for the new times.";
+    };
+    check.onclick=async function() {
+      if (!fields.starts.reportValidity() || !fields.ends.reportValidity()) return;
+      var range=times(), serial=++requestCount;
+      valid=null;reserve.disabled=true;status.textContent="Checking live availability…";
+      var result=range && await commerceRequest("map_availability",{vendor:shop.id,...range});
+      if (mapSpaceView!==view || !root.isConnected || serial!==requestCount) return;
+      if (!result?.ok || result.revision!==plan.revision) {
+        status.textContent=mapSpaceError(result?.ok?"layout_changed":result?.error || "invalid_times");return;
+      }
+      valid=range;view.unavailable=new Set(result.unavailable);options();
+      status.textContent=(view.spaces.length-view.unavailable.size)+" spaces available. Select one on the map or in the list.";
+    };
+    root.onsubmit=async function(event){
+      event.preventDefault();
+      if (!valid || !view.selected || view.unavailable.has(view.selected)) return;
+      if (!checkoutAccount()) {window.SNAuth?.open();return;}
+      var booking={...valid,revision:plan.revision,space_id:view.selected}, account=checkoutAccount();
+      reserve.disabled=true;status.textContent="Saving reservation…";
+      var request=await storefrontSubmissionId("map-book",shop,JSON.stringify(booking));
+      var result=await commerceRequest("map_book",{vendor:shop.id,id:request.id,...booking});
+      if (result?.ok) request.done();
+      if (mapSpaceView!==view || !root.isConnected || account!==checkoutAccount()) return;
+      if (!result?.ok) {status.textContent=mapSpaceError(result?.error);reserve.disabled=false;return;}
+      learnAssistantUse("bookings");
+      openMapSpaceBookings(shop,result.state==="confirmed"?"Reservation confirmed.":"Request sent for vendor confirmation.");
+    };
+    options();frameMapSpaces(view);
+    status.textContent="Set your times, then check availability.";
+  }
+  async function openMapSpaceBookings(shop,message="") {
+    if (!checkoutAccount()) {window.SNAuth?.open();return;}
+    showDrawerPlacement("Space bookings · "+shop.name,'<div id="sn-map-space-bookings"><p role="status">'+
+      escHtml(message || "Loading bookings…")+'</p><div></div></div>',true);
+    var root=$("sn-map-space-bookings"), result=await commerceRequest("map_bookings",{vendor:shop.id});
+    if (!root.isConnected) return;
+    var status=root.firstElementChild;
+    if (!result?.ok) {status.textContent=mapSpaceError(result?.error);return;}
+    status.textContent=message;
+    status.nextElementSibling.innerHTML=(result.bookings || []).map(row=>'<article class="sn-txn"><b>'+escHtml(row.label)+'</b><span>'+
+      escHtml(new Date(row.starts_at).toLocaleString()+" – "+new Date(row.ends_at).toLocaleString())+'</span><span>'+
+      escHtml([row.state,row.quoted_cents?euroCents(row.quoted_cents)+" quoted":"Price on request",row.customer_name].filter(Boolean).join(" · "))+'</span>'+
+      (result.can_manage && row.state==="pending"?'<button class="sheet-go" type="button" data-reservation="'+escHtml(row.id)+'" value="confirmed">Confirm</button> '+
+        '<button class="sheet-go" type="button" data-reservation="'+escHtml(row.id)+'" value="declined">Decline</button> ':"")+
+      (["pending","confirmed"].includes(row.state) && Date.parse(row.starts_at)>Date.now()?'<button class="sheet-go" type="button" data-reservation="'+
+        escHtml(row.id)+'" value="cancelled">Cancel reservation</button>':"")+'</article>').join("") || '<p class="note">No space bookings for this listing.</p>';
+    root.onclick=async function(event) {
+      var button=event.target.closest("[data-reservation]");
+      if (!button) return;
+      button.disabled=true;
+      var updated=await commerceRequest("map_respond",{vendor:shop.id,id:button.dataset.reservation,state:button.value});
+      if (!root.isConnected) return;
+      if (updated?.ok) openMapSpaceBookings(shop,"Booking "+updated.state+".");
+      else {button.disabled=false;status.textContent=mapSpaceError(updated?.error);}
+    };
+  }
+
   async function loadStorefront(shop) {
     if (shop.test || shop.quickCheckout) return;
     var account=checkoutAccount();
-    var result=await commerceRequest("get",{vendor:shop.id});
+    var [result,spaces]=await Promise.all([commerceRequest("get",{vendor:shop.id}),commerceRequest("map_get",{vendor:shop.id})]);
     if (vendor!==shop || account!==checkoutAccount() || !result?.ok) return;
+    shop.mapSpacePlan=spaces?.plan || null;
     shop.storefront=result.settings;
     shop.storefrontManage=result.can_manage;
     shop.storefrontAccount=account;
     if (drawerProfile?.actor===shop) renderVendorShop();
   }
   function storefrontMarkup(shop) {
-    if (shop.test || shop.quickCheckout || shop.externalOrdering && !shop.storefront) return "";
+    if (shop.test || shop.quickCheckout || shop.externalOrdering && !shop.storefront && !shop.mapSpacePlan && !canManageStorefront(shop)) return "";
     var kind=storefrontType(shop), active=shop.storefront, manage=canManageStorefront(shop);
     var booking=kind==="hotel" || kind==="rental";
     var accent=/^#[\da-f]{6}$/i.test(active?.accent || "") ? active.accent : "#4df0ff";
@@ -4789,7 +5108,10 @@
       ({both:"Delivery and store pickup",delivery:"Delivery",pickup:"Store pickup"}[active.fulfillment] || "")+'</p>':"")+'</div>'+
       (active && booking?'<button class="sheet-go primary" data-act="storefront-book">'+(kind==="hotel"?"Book a stay":"Reserve a vehicle")+'</button>'+
         '<button class="sheet-go" data-act="storefront-bookings">'+(manage?"Manage bookings":"My bookings")+'</button>':"")+
-      (manage?'<button class="sheet-go" data-act="storefront-settings">Customize storefront</button>'+
+      (shop.mapSpacePlan?.spaces?.length?'<button class="sheet-go primary" data-act="map-space-book">Book a mapped space</button>'+
+        '<button class="sheet-go" data-act="map-space-bookings">'+(manage?"Manage space bookings":"My space bookings")+'</button>':"")+
+      (manage?'<button class="sheet-go" data-act="map-space-editor">Draw bookable spaces</button>'+
+        '<button class="sheet-go" data-act="storefront-settings">Customize storefront</button>'+
         (active?'<button class="sheet-go" data-act="storefront-pos">Cash register</button>':""):"")+'</div>';
   }
   function storefrontError(code) {
@@ -5223,7 +5545,7 @@
     if (!account || trackingAccount!==account) return;
     var saved=recoveryRead("delivery-attention",account) || {};
     var next={}, pending=[];
-    var gps=Date.now()-gpsFixAt<45010 && recentGpsFix?.accuracy<=80 ? recentGpsFix : null;
+    var gps=Date.now()-gpsFixAt<45020 && recentGpsFix?.accuracy<=80 ? recentGpsFix : null;
     for (var row of trackedOrders) {
       if (row.state!=="paid" || row.driver_account!==account || !row.vendor?.id || row.issue) continue;
       var prior=saved[row.id] || {};
@@ -6285,110 +6607,131 @@
   }
   function openPower() { /* power is hold-to-toggle offers. no menu. */ }
   function closePower() { var sh = $("sn-power-sheet"); if (sh) sh.classList.remove("on"); }
-  var hist = [];
-  function speakIfVoice(s, fromVoice) {
-    if (!fromVoice) return;
-    var volume = soundLevel("helper");
+  var hist=[], drawerAI=false, aiStatus="", aiPending=false, assistantActions=[], assistantAccount="";
+  function resetAssistantAccount() {
+    var account=checkoutAccount() || "guest";
+    if (assistantAccount===account) return;
+    assistantAccount=account;hist=[];assistantActions=[];
+  }
+  function speakIfVoice(text, fromVoice) {
+    if (!fromVoice || !window.speechSynthesis) return;
+    var volume=Math.max(0,Math.min(100,Number(sound.helper)||0))*Math.max(0,Math.min(100,Number(sound.master)||0))/10000;
     if (!volume) return;
     try {
-      if (!window.speechSynthesis) return;
       speechSynthesis.cancel();
-      var u = new SpeechSynthesisUtterance(String(s || "").slice(0, 280));
-      u.lang = /[\u0370-\u03ff]/.test(s) ? "el-GR" : "en-GB";
-      u.volume = volume;
-      speechSynthesis.speak(u);
-    } catch (e) {}
+      var utterance=new SpeechSynthesisUtterance(String(text || "").slice(0,420));
+      utterance.lang=/[\u0370-\u03ff]/.test(text) ? "el-GR" : "en-GB";
+      utterance.voice=speechSynthesis.getVoices().find(voice=>voice.localService && voice.lang.toLowerCase().startsWith(utterance.lang.slice(0,2).toLowerCase())) || null;
+      utterance.volume=volume;
+      speechSynthesis.speak(utterance);
+    } catch {}
   }
-  function applyAct(j, q) {
-    var act = String((j && j.act) || "talk").toLowerCase();
-    if (j && j.evolve && typeof j.evolve === "object" && window.SN && SN.evolve) SN.evolve(j.evolve);
-    if (act === "locate" && $("gps")) { $("gps").click(); return; }
-    if (act === "jobs") { openJobs(); return; }
-    if (act === "reload") { openDeposit(); return; }
-    if (act === "hunt" || act === "city" || act === "shop" || act === "now" || act === "pick") {
-      if (j.places && j.places.length) {
-        shops = uniqPlaces(j.places.map(function (p) {
-          return { name: p.name, lat: Number(p.lat), lng: Number(p.lng), phone: p.phone || "", raw: p.raw || "", src: "grok" };
-        }).filter(function (p) { return isFinite(p.lat) && isFinite(p.lng); }));
-        if (shops.length) { openCity(shops[0]); paintShopsOnMap(); showHunt(); return; }
-      }
-      hunt(j.q || q);
-      return;
-    }
-    if (act === "menu" && vendor) {
-      renderVendorShop(); return;
-    }
-
-  }
-  var drawerAI = false;
-  var aiStatus = "";
-  var aiPending = false;
   function showAI(status) {
+    resetAssistantAccount();
     if (!drawerAI) resetMapDrawer();
-    drawerAI = true;
-    drawerHome = false;
-    drawerNews = "";
-    clearDrawerPlacement();
-    $("logo").setAttribute("aria-expanded", "false");
-    if ($("sn-sheet").classList.contains("on")) closeSheet();
-    setDrawerHeight(Math.max(drawerH, Math.round(window.innerHeight * 0.42)));
+    drawerAI=true;
+    $("logo").setAttribute("aria-expanded","false");
+    setDrawerHeight(Math.max(drawerH,Math.round(innerHeight*.42)));
     updateAIStatus(status);
   }
   function updateAIStatus(status) {
-    aiStatus = status;
+    aiStatus=status;
     paintDrawerContent();
-    var live = $("sn-ai-live");
-    if (live) live.textContent = status;
-    var sheet = $("sheet");
-    if (drawerAI && sheet) sheet.scrollTop = sheet.scrollHeight;
+    $("sn-ai-live").textContent=status;
+    if (drawerAI) $("sheet").scrollTop=$("sheet").scrollHeight;
   }
-  function talk(raw, fromVoice) {
-    var q = String(raw || "").trim();
-    if (!q || supportCommand(q,fromVoice)) return;
-    if (aiPending) { showAI("Wait for SpaceNet AI to finish answering."); return; }
-    aiPending = true;
-    var conversation = hist.slice(-16);
-    hist.push({ role: "user", content: q });
-    activeExchange.push({ role: "user", content: q });
-    if (hist.length > 24) hist = hist.slice(-24);
-    if (activeExchange.length > 24) activeExchange = activeExchange.slice(-24);
-    showAI("SpaceNet AI is thinking…");
-    var vendors = shops.slice(0, 8).map(function (s) { return s.name; });
-    fetch("/api/ai", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        message: q,
-        free_only: true,
-        history: conversation,
-        here: {
-          lat: here && here.lat,
-          lng: here && here.lng,
-          place: here && here.name,
-          level: cityOn ? "street" : tierI === 3 ? "national" : "globe",
-          shop: vendor && vendor.name,
-          vendors: vendors
-        }
-      })
-    }).then(function (r) { return r.json(); }).then(function (j) {
-      if (!j || j.ok === false || !(j.say || j.text)) throw new Error("AI unavailable");
-      var text = j.say || j.text;
-      hist.push({ role: "assistant", content: text });
-      activeExchange.push({ role: "assistant", content: text });
-      updateAIStatus("");
-      if (drawerAI) {
-        $("sn-ai-live").textContent = text;
-        speakIfVoice(text, fromVoice);
-        applyAct(j, q);
+  function assistantMemory() {
+    return recoveryRead("assistant-use",checkoutAccount() || "guest") || {};
+  }
+  function learnAssistantUse(intent) {
+    var account=checkoutAccount() || "guest";
+    recoveryWrite("assistant-use",account,SpaceNetAssistant.record(assistantMemory(),intent));
+  }
+  function assistantButtons() {
+    return '<div class="radar-controls">'+(assistantActions.length ? assistantActions.map(([action,label])=>
+      '<button class="sheet-go" type="button" data-act="'+action+'">'+escHtml(label)+'</button>').join("") :
+      SpaceNetAssistant.suggest(assistantMemory()).map(label=>'<button class="sheet-go" type="button" data-act="assistant-prompt" data-prompt="'+
+        escHtml(label)+'">'+escHtml(label)+'</button>').join(""))+'</div>';
+  }
+  async function assistantAnswer(intent,shop,account) {
+    var name=shop?.name;
+    if (intent==="history") return [SpaceNetAssistant.summary(assistantMemory()),[]];
+    if (intent==="build") return ["SpaceNet is running build "+VER+".", [["assistant-home","Open version and update"]]];
+    if (intent==="map") {
+      var area=currentTaskArea();
+      return ["You’re viewing "+area.title+(name?". The last selected listing is "+name+".":"."),
+        [["assistant-gps","Open GPS"]]];
+    }
+    if (intent==="bookings") {
+      if (shop?.mapSpacePlan?.spaces?.length) {
+        return [name+" has "+shop.mapSpacePlan.spaces.length+" mapped spaces. Choose your times to check live availability.",
+          [["map-space-book","Check map-space availability"]]];
       }
-    }).catch(function () {
-      var fallback = "SpaceNet AI is unavailable right now.";
-      hist.push({ role: "assistant", content: fallback });
-      activeExchange.push({ role: "assistant", content: fallback });
-      updateAIStatus(fallback);
-      if (drawerAI && !fromVoice) hunt(q);
-    }).finally(function () { aiPending = false; });
+      return [name && canManageStorefront(shop) ? "You can draw a boundary and add individual spaces or fit a layout for "+name+"." :
+        "Select a vendor on the map. A listing with a saved layout shows a Book a mapped space action.",
+        name && canManageStorefront(shop)?[["map-space-editor","Draw bookable spaces"]]:[]];
+    }
+    if (!account) return ["Sign in to see your tasks, wallet, and swarm rewards.", [["home-account","Sign in"]]];
+    if (intent==="wallet") {
+      await refreshWalletBalance();
+      var balance=walletValue(account);
+      return [Number.isFinite(balance) ? "Your wallet balance is "+walletMoney(balance)+" AV euros. The Wallet also has your charges and invoices." :
+        "Your wallet balance is temporarily unavailable. Open Wallet to check your charges and invoices.", [["assistant-wallet","Open Wallet"]]];
+    }
+    if (intent==="fleet") {
+      var rewards=await commerceRequest("earnings");
+      if (!rewards?.ok) return ["Verified swarm rewards are temporarily unavailable.", [["home-resources","Open Device resources"]]];
+      var total=(rewards.points || []).reduce((value,point)=>value+Number(point.earned || 0),0);
+      return [total.toFixed(2)+" AV euros in settled swarm rewards over the last 30 days.", [["home-resources","Open Device resources"]]];
+    }
+    var order=relevantActiveOrder();
+    if (intent==="next" && order) return [order.vendor.name+". "+trackingText(order)+". Open the order for its route and next step.",
+      [["assistant-order","Open current order"],["assistant-radar","Open Radar tasks"]]];
+    var radar=await commerceRequest("radar");
+    if (!radar?.ok) return ["Task statistics are temporarily unavailable.", [["assistant-radar","Open Radar tasks"]]];
+    var counts=radar.counts || {}, drivers=radar.drivers || {}, attention=radar.attention?.[0];
+    return [(radar.network?"SpaceNet has ":"You have ")+(radar.outstanding || 0)+" open tasks. "+
+      (counts.completed || 0)+" completed, "+(counts.delayed || 0)+" delayed, and "+(drivers.online || 0)+" drivers online in this view."+
+      (intent==="next" && attention?" The first task to review is "+attention.name+".":""), [["assistant-radar","Open Radar tasks"]]];
   }
+  async function talk(raw,fromVoice) {
+    var question=String(raw || "").trim();
+    if (!question || supportCommand(question,fromVoice)) return;
+    var shop=vendor, account=checkoutAccount(), layout=SpaceNetMapSpaces.command(question);
+    if (layout && mapSpaceView?.root.id==="sn-map-space-editor") {
+      speakIfVoice(mapLayoutCommand(mapSpaceView,question),fromVoice);
+      return;
+    }
+    if (layout && shop && canManageStorefront(shop)) {
+      speakIfVoice("Opening the layout editor for "+shop.name+". Check the boundary and dimensions before saving.",fromVoice);
+      await openMapSpaceEditor(shop,question);
+      return;
+    }
+    if (aiPending) return;
+    resetAssistantAccount();
+    assistantActions=[];
+    hist=hist.slice(-22);
+    hist.push({role:"user",content:question});
+    showAI("Checking SpaceNet…");
+    aiPending=true;
+    var intent=layout? "bookings":SpaceNetAssistant.intent(question);
+    var [answer,actions]=["I can answer questions about SpaceNet tasks, the map, your wallet, swarm rewards, and booking spaces. Try “what needs attention?”",[]];
+    try {
+      if (intent) {
+        learnAssistantUse(intent);
+        [answer,actions]=await assistantAnswer(intent,shop,account);
+      }
+    } catch {
+      answer="That information is temporarily unavailable. Try again or open its panel directly.";
+    } finally {aiPending=false;}
+    if (!drawerAI || account!==checkoutAccount()) return;
+    assistantActions=actions;
+    hist.push({role:"assistant",content:answer});
+    updateAIStatus("");
+    $("sn-ai-live").textContent=answer;
+    speakIfVoice(answer,fromVoice);
+  }
+
   function clockLine(d, utc) {
     var opt = { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", hour12: false };
     if (utc) opt.timeZone = "UTC";
@@ -6412,9 +6755,10 @@
     var account=checkoutAccount(), token=authToken();
     var headers={"Content-Type":"application/json"};
     if (token) headers.Authorization="Bearer "+token;
-    var result=await fetchJson(action==="get" ? "/api/commerce?vendor="+encodeURIComponent(details.vendor) : "/api/commerce",{
-      method:action==="get" ? "GET" : "POST",headers,cache:"no-store",
-      body:action==="get" ? undefined : JSON.stringify({action,...details}),signal:AbortSignal.timeout(10500)
+    var read=action==="get" || action==="map_get";
+    var result=await fetchJson(read ? "/api/commerce?vendor="+encodeURIComponent(details.vendor)+(action==="map_get"?"&map=1":"") : "/api/commerce",{
+      method:read ? "GET" : "POST",headers,cache:"no-store",
+      body:read ? undefined : JSON.stringify({action,...details}),signal:AbortSignal.timeout(10500)
     });
     return account===checkoutAccount() ? result : null;
   }
@@ -6615,7 +6959,7 @@
       probing = true;
       probeAt = performance.now();
       var controller = new AbortController();
-      var timeout = setTimeout(function () { controller.abort(); }, 4501);
+      var timeout = setTimeout(function () { controller.abort(); }, 4502);
       try {
         var response = await fetch("/api/version?probe=" + Date.now(), { cache: "no-store", signal: controller.signal });
         if (!response.ok) throw new Error("Version endpoint unavailable");
@@ -7375,7 +7719,7 @@
     paintDrawerCart(profile);
     if (drawerAI) body = '<article class="drawer-profile"><header class="home-title"><h2>SpaceNet AI</h2>' +
       '<button type="button" class="sheet-x" data-act="ai-close" aria-label="Close SpaceNet AI">×</button></header>' +
-      (aiStatus ? '<p class="sn-ai-status">' + escHtml(aiStatus) + '</p>' : '') + exchangeHtml() + '</article>';
+      (aiStatus ? '<p class="sn-ai-status">' + escHtml(aiStatus) + '</p>' : '') + exchangeHtml() + assistantButtons() + '</article>';
     else if (drawerNews) body = newsDeskMarkup();
     else if (drawerHome) body = homeMarkup();
     else if (drawerPlacement) body = drawerPlacement;
@@ -8048,6 +8392,11 @@
         var command=String(inp.value || "").trim();
         inp.value="";
         if (supportCommand(command,false)) return;
+        var ask=command.match(/^\/?ask(?:\s+|:\s*)(.+)$/i);
+        if (ask || drawerAI && command || SpaceNetMapSpaces.command(command) && mapSpaceView?.root.id==="sn-map-space-editor") {
+          talk(ask ? ask[1] : command,false);
+          return;
+        }
         if (aiPending) { showAI("Wait for SpaceNet AI to finish answering."); return; }
         var newsCommand=command.match(/^\/?news(?:\s+|:\s*)(.+)$/i);
         if (newsCommand) { researchNews(newsCommand[1]); return; }
@@ -8078,9 +8427,16 @@
     }
     if (!mic || !inp || mic.__sn) return;
     mic.__sn = true;
+    window.addEventListener("spacenet:signed-in",resetAssistantAccount);
+    window.addEventListener("spacenet:signed-out",resetAssistantAccount);
     var recognition = null;
-    var voiceAI = false, dictating = false;
-    $("dictate").addEventListener("click", function () { dictating = true; mic.click(); dictating = false; });
+    var voiceAI=false, dictating=false, layoutView=null;
+    var microphone=$("dictate");
+    microphone.addEventListener("click",function(event){dictating=event.shiftKey;mic.click();dictating=false;});
+    function voiceStatus(text) {
+      if (layoutView && mapSpaceView===layoutView) layoutView.status.textContent=text;
+      else updateAIStatus(text);
+    }
 
     var errors = {
       "not-allowed": "Microphone access was denied. Allow access or type your question.",
@@ -8092,6 +8448,7 @@
       if (recognition !== rec) return false;
       recognition = null;
       mic.setAttribute("aria-pressed", "false");
+      microphone.setAttribute("aria-pressed","false");
       mic.textContent = "AI Talk";
       return true;
     }
@@ -8104,17 +8461,24 @@
     form.addEventListener("submit", cancelListening, true);
     mic.addEventListener("sn-cancel-listening", cancelListening);
     mic.addEventListener("click", function (event) {
-      if (!recognition) voiceAI = !dictating;
+      if (!recognition) {
+        voiceAI=!dictating;
+        layoutView=voiceAI && mapSpaceView?.root.id==="sn-map-space-editor" ? mapSpaceView : null;
+      }
       if (recognition) {
         var current = recognition;
-        updateAIStatus("Finishing transcription…");
+        voiceStatus("Finishing transcription…");
         try { current.stop(); }
-        catch (error) { if (finish(current)) updateAIStatus("Tap AI Talk to try again."); }
+        catch (error) { if (finish(current)) voiceStatus("Tap AI Talk to try again."); }
         return;
       }
       if (aiPending) { showAI("Wait for SpaceNet AI to finish answering."); return; }
       var Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
-      if (!Rec) { showAI("This browser does not support voice transcription. Type your question."); return; }
+      if (!Rec) {
+        if (layoutView) voiceStatus("Voice transcription is unavailable. Type the layout request in the drawer.");
+        else showAI("Voice transcription is unavailable. Type a question in the search bar.");
+        return;
+      }
       var rec = new Rec();
       recognition = rec;
       var previous = inp.value;
@@ -8122,33 +8486,41 @@
       rec.interimResults = true;
       rec.continuous = false;
       mic.setAttribute("aria-pressed", "true");
+      microphone.setAttribute("aria-pressed","true");
       mic.textContent = "Stop";
-      if (voiceAI) showAI("Listening…");
+      window.speechSynthesis?.cancel();
+      if (layoutView) voiceStatus("Listening for a layout request…");
+      else if (voiceAI) showAI("Listening…");
       else $("sn-ai-live").textContent = "Listening…";
       rec.onresult = function (event) {
         if (recognition !== rec) return;
         var result = event.results[event.resultIndex];
         var transcript = result && result[0] && result[0].transcript.trim();
         if (!transcript) return;
-        inp.value = transcript;
+        if (!voiceAI) inp.value=transcript;
         if (result.isFinal && finish(rec)) {
-          if (voiceAI) talk(transcript, true);
+          if (layoutView) {
+            if (mapSpaceView===layoutView) {
+              layoutView.root.elements.instruction.value=transcript;
+              speakIfVoice(mapLayoutCommand(layoutView,transcript),true);
+            }
+          } else if (voiceAI) talk(transcript,true);
           else { updateAIStatus(""); inp.focus(); }
         }
       };
       rec.onerror = function (event) {
         if (finish(rec)) {
           if (!inp.value) inp.value = previous;
-          updateAIStatus(errors[event.error] || "Transcription stopped. Tap AI Talk to retry.");
+          voiceStatus(errors[event.error] || "Transcription stopped. Tap AI Talk to retry.");
         }
       };
       rec.onend = function () {
-        if (finish(rec)) updateAIStatus("Tap AI Talk to try again or type your question.");
+        if (finish(rec)) voiceStatus("Tap AI Talk to try again or type your question.");
       };
       try { rec.start(); }
       catch (error) {
         finish(rec);
-        updateAIStatus("The microphone could not start. You can type your question.");
+        voiceStatus("The microphone could not start. You can type your question.");
       }
     });
   }
@@ -8169,7 +8541,7 @@
       Math.cos(a.lat*rad)*Math.sin(b.lat*rad)-Math.sin(a.lat*rad)*Math.cos(b.lat*rad)*Math.cos(delta))/rad)%360;
   }
   var radarTaskScope=null, radarTaskRows=new Map(), radarTasksRequest=0, radarTaskOffset=0;
-  var radarTaskKinds={delivery:"Delivery",order:"Order",booking:"Booking",sale:"Counter sale"};
+  var radarTaskKinds={delivery:"Delivery",order:"Order",booking:"Booking",space_booking:"Map-space booking",sale:"Counter sale"};
   function radarTaskRowsMarkup(rows) {
     return rows.map(row=>{
       radarTaskRows.set(row.id,row);
@@ -8241,6 +8613,7 @@
     var shop=row.shop_ref && [row.lat,row.lng].every(Number.isFinite) ? {id:row.shop_ref,name:row.name,lat:row.lat,lng:row.lng} : null;
     if (!shop) return;
     if (row.kind==="booking") openStorefrontBookings(shop);
+    else if (row.kind==="space_booking") openMapSpaceBookings(shop);
     else openPosHistory(shop);
   }
   function syncRadarHud() {
@@ -8577,6 +8950,14 @@
       if (act === "order-client-ok") { clientReceived(id); }
       if (act === "order-cancel") { orderCancelKeepPay(id, "Client/peer cancel"); }
       if (act === "order-send") { sendOrderMsg(id); }
+      if (act === "assistant-prompt") talk(t.dataset.prompt,false);
+      if (act === "assistant-home") openHomeDrawer();
+      if (act === "assistant-gps") openGpsDrawer();
+      if (act === "assistant-wallet") openTransactionHistory(true);
+      if (act === "assistant-radar") openRadarTasks();
+      if (act === "assistant-order") {
+        var order=relevantActiveOrder();if (order) openTrackedOrder(order.id,order);
+      }
       if (act === "ai-close") {
         drawerAI = false;
         $("mic").dispatchEvent(new Event("sn-cancel-listening"));
@@ -8789,6 +9170,12 @@
       if (act === "home-update") hardReset();
       if (act === "home-install") openDeviceHub();
       if (act === "fleet-connect") openFleetConnection();
+      if (act === "map-space-editor" && vendor) openMapSpaceEditor(vendor);
+      if (act === "map-space-book" && vendor) openMapSpaceBooking(vendor);
+      if (act === "map-space-bookings") {
+        var shopWithSpaces=mapSpaceView?.shop || vendor;
+        if (shopWithSpaces) openMapSpaceBookings(shopWithSpaces);
+      }
       if (act === "storefront-settings" && vendor) openStorefrontSettings(vendor);
       if (act === "storefront-back" && vendor) openVendor(vendor);
       if (act === "storefront-book" && vendor) openStorefrontBooking(vendor);
@@ -10160,7 +10547,7 @@
     finishPayPalReturn();
     refreshStartupShell();
     findClaimMatches(false);
-    window.__SN_4501 = true;
+    window.__SN_4502 = true;
     window.SN = {
       talk: talk, say: say, cam: cam,
       getMap: function () { return map; },
