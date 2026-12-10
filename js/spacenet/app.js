@@ -1,5 +1,5 @@
 /*
- * SpaceNet 4503
+ * SpaceNet 4504
  *
  * Astranov Script is the project's name for this stack:
  * - JavaScript for the SpaceNet browser app and Node.js API handlers.
@@ -11,7 +11,7 @@
  */
 (function () {
   "use strict";
-  var VER = "4503";
+  var VER = "4504";
   var INTRO_MS = 13000;
   var LAND = [], BORDERS = [];
   function unpackLines(pack) {
@@ -774,6 +774,7 @@
       }
     }
     if (!global || globeView.layers.sweep) drawRadarTarget(now);
+    radarDrawGlobe();
     ctx.restore();
     ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2);
     ctx.strokeStyle = "rgba(140, 210, 230, 0.35)"; ctx.lineWidth = 1.2; ctx.stroke();
@@ -1324,7 +1325,7 @@
       if (!d.moved || e.type === "pointercancel" || nowMs() - d.lastT > 100) {
         vel.yaw = 0; vel.pitch = 0;
       }
-      if (!d.moved && e.type !== "pointercancel") {resetMapDrawer();setDrawerHeight(collapsedDrawerH());}
+      if (!d.moved && e.type !== "pointercancel" && !radarGlobeClick(pos(e))) {resetMapDrawer();setDrawerHeight(collapsedDrawerH());}
     }
     canvas.addEventListener("pointerup", up);
     canvas.addEventListener("pointercancel", up);
@@ -1441,10 +1442,9 @@
     });
     return countryShape;
   }
-  function showRegions(point,country) {
+  function showRegions(point,country,keepRadar) {
     if(!point || !window.L)return;
-    resetMapDrawer();
-    setDrawerHeight(collapsedDrawerH());
+    if (!keepRadar) {resetMapDrawer();setDrawerHeight(collapsedDrawerH());}
     $("region-map").hidden=false;
     regionLevel=country?"National":"International";
     tierI=3;aim=point;intro=false;fly=null;
@@ -1456,7 +1456,9 @@
         setDrawerHeight(collapsedDrawerH());
         if(regionLevel==="National")selectMunicipality(e.latlng);
       });
-      regionMap.on("moveend",()=>{if(!regionFitting && regionLevel==="National")loadCityBoundaries();refreshFleetMap();queueTaskAreaRefresh();});
+      regionMap.on("moveend",()=>{if(!regionFitting && regionLevel==="National")loadCityBoundaries();
+        if (!regionFitting) radarMapMoved(regionMap);
+        refreshFleetMap();queueTaskAreaRefresh();});
       regionMap.on("zoomend",()=>{
         if(regionFitting || !regionLevel)return;
         var zoom=regionMap.getZoom(),center=regionMap.getCenter();
@@ -1517,7 +1519,7 @@
     }
     return true;
   }
-  function settleTier(i, pt) {
+  function settleTier(i, pt, quiet) {
     tierI = i;
     tierLock = Date.now() + (i === 3 ? 750 : 360);
 
@@ -1530,7 +1532,7 @@
       goal: { yaw: f.yaw, pitch: f.pitch, dist: TIERS[i].dist }
     };
     var where = (pt || aim);
-    say(TIERS[i].name + (where ? " · " + where.lat.toFixed(2) + "," + where.lng.toFixed(2) : ""));
+    if (!quiet) say(TIERS[i].name + (where ? " · " + where.lat.toFixed(2) + "," + where.lng.toFixed(2) : ""));
   }
   function pinHere(pt) {
     rememberMapLocation(pt);
@@ -2105,6 +2107,8 @@
     }
     closeResourceMonitor();
     if (radarExpanded) closeRadar();
+    radarReturn=null;
+    $("radar-return").hidden=true;
     drawerProfile = null;
     drawerAI = false;
     drawerHome = false;
@@ -2137,7 +2141,9 @@
     showDrawerPlacement(name,(header || "") + workspace.section(target,name));
   }
   function showDrawerPlacement(title, content, compact) {
+    var backToRadar=radarReturn;
     resetMapDrawer();
+    if (backToRadar?.account===checkoutAccount()) {radarReturn=backToRadar;$("radar-return").hidden=false;}
     if (!drawerPlacement) drawerBeforePlacement = { height: drawerH, scroll: $("sheet").scrollTop };
     drawerPlacement = '<section class="drawer-profile drawer-placement">' +
       '<header><h2>' + escHtml(title) + '</h2><button class="sheet-x" type="button" data-act="placement-close" aria-label="Close map actions">×</button></header>' +
@@ -5533,7 +5539,7 @@
     var label=pending ? pending.vendor.name+" · "+pending.label : draft ? "Continue checkout · "+draft.vendor.name : "";
     if (deliveryAttention.length>1) label+=" · +"+(deliveryAttention.length-1);
     if (button.textContent!==label) button.firstElementChild.textContent=label;
-    if (visible && wasHidden && (drawerH<=collapsedDrawerH()+8 || (!$("sn-install-entry").hidden && drawerH===120))) fitPendingDrawer();
+    if (visible && wasHidden && (drawerH<=collapsedDrawerH()+8)) fitPendingDrawer();
     paintSystemNotice();
   }
   function paintCustomerNotice() {
@@ -8540,82 +8546,440 @@
     return (360+Math.atan2(Math.sin(delta)*Math.cos(b.lat*rad),
       Math.cos(a.lat*rad)*Math.sin(b.lat*rad)-Math.sin(a.lat*rad)*Math.cos(b.lat*rad)*Math.cos(delta))/rad)%360;
   }
-  var radarTaskScope=null, radarTaskRows=new Map(), radarTasksRequest=0, radarTaskOffset=0;
+  var radarTasksRequest=0, radarScopeRequest=0, radarDashboard=null, radarReturn=null;
+  var radarTaskRows=new Map(), radarMapRows=[], radarMapPins=[], radarMapLines=[], radarMapLayer=null, radarSelectedLine=null;
   var radarTaskKinds={delivery:"Delivery",order:"Order",booking:"Booking",space_booking:"Map-space booking",sale:"Counter sale"};
-  function radarTaskRowsMarkup(rows) {
-    return rows.map(row=>{
-      radarTaskRows.set(row.id,row);
-      return '<button class="sheet-go tracking-order" type="button" data-act="radar-task" data-id="'+escHtml(row.id)+'">'+
-        escHtml([row.name,radarTaskKinds[row.kind],row.stage?.replaceAll("_"," "),row.city,
-          row.delayed?"Delayed":row.problem?"Needs review":""].filter(Boolean).join(" · "))+'</button>';
-    }).join("");
+  var radarGroups={
+    tasks:{ label:"Tasks", kind:"Task type", options:radarTaskKinds,
+      counts:{total:"Total",pending:"Pending",ongoing:"Ongoing",completed:"Completed",cancelled:"Cancelled",problems:"Problems",delayed:"Delayed"}},
+    drivers:{ label:"Drivers", kind:"Team", options:{native:"SpaceNet",partner:"Partner",guest:"Guest"},
+      counts:{total:"All drivers",online:"Online",offline:"Offline",assigned:"Assigned"}},
+    vendors:{ label:"Vendors", kind:"Category", options:{},counts:{total:"All vendors",listed:"Listed",unlisted:"Unlisted"}}
+  };
+  function radarFilter() { return radarDashboard.filters[radarDashboard.section]; }
+  function radarRecordKey(row) { return row.kind+":"+row.id; }
+  function radarHasPoint(row) { return row && Number.isFinite(row.lat) && Number.isFinite(row.lng) && Math.abs(row.lat)<=90 && Math.abs(row.lng)<=180; }
+  function radarKindLabel(row) {
+    return radarGroups[radarDashboard.section].options[row.kind] || row.kind;
   }
-  function radarCountsMarkup(rows) {
-    return '<dl class="delivery-brief">'+rows.map(([name,value])=>'<dt>'+name+'</dt><dd>'+
-      escHtml(Number(value || 0).toLocaleString())+'</dd>').join("")+'</dl>';
+  function radarRowMarkup(row) {
+    var key=radarRecordKey(row);
+    radarTaskRows.set(key,{...radarTaskRows.get(key),...row});
+    var state=radarGroups[radarDashboard.section].counts[row.state] || row.state;
+    var description=[radarKindLabel(row),state,row.city,row.delayed?"Delayed":row.problem?"Needs review":""].filter(Boolean).join(" · ");
+    return '<button class="sheet-go" type="button" data-radar-record="'+escHtml(key)+'"><strong>'+escHtml(row.name)+
+      '</strong><small>'+escHtml(description)+'</small></button>';
   }
-  async function loadRadarTasks(append=false) {
-    if (!radarExpanded) return;
-    var status=$("radar-task-status"), table=$("radar-task-rows"), counts=$("radar-task-counts");
-    var attention=$("radar-task-attention"), driverCounts=$("radar-driver-counts"), more=$("radar-task-more");
-    var account=checkoutAccount(), serial=++radarTasksRequest, form=$("radar-task-filters");
-    if (!append) {radarTaskOffset=0;table.replaceChildren();attention.replaceChildren();counts.replaceChildren();driverCounts.replaceChildren();radarTaskRows.clear();}
-    more.hidden=true;
-    $("radar-driver-settings").innerHTML=account?
-      '<details class="radar-offers"><summary>Driver settings</summary>'+driverLocationControls()+
+  function radarSelectOptions(select, choices, value) {
+    select.replaceChildren(...choices.map(([key,label])=>new Option(label,key)));
+    select.value=Array.from(select.options).some(option=>option.value===value)?value:"";
+  }
+  function radarPaintControls() {
+    var db=radarDashboard, state=radarFilter(), section=radarGroups[db.section], form=$("radar-task-filters");
+    for (var button of $("radar-scopes").querySelectorAll("button")) button.setAttribute("aria-pressed",String(button.dataset.scope===db.scope.level));
+    for (var button of $("radar-groups").querySelectorAll("button")) button.setAttribute("aria-pressed",String(button.dataset.section===db.section));
+    $("radar-country-label").hidden=db.scope.level!=="national";
+    $("radar-city-form").hidden=db.scope.level!=="city";
+    $("radar-city-form").elements.city.value=db.city || "";
+    $("radar-kind-label").textContent=section.kind;
+    var kinds=db.section==="vendors" ? Object.fromEntries(db.categories.map(kind=>[kind,kind])) : section.options;
+    if (state.kind && !Object.hasOwn(kinds,state.kind)) kinds={...kinds,[state.kind]:state.kind};
+    radarSelectOptions(form.elements.kind,[["","All "+(({tasks:"types",drivers:"teams",vendors:"categories"})[db.section])],...Object.entries(kinds)],state.kind);
+    form.elements.sort.value=state.sort;
+    form.elements.query.value=state.query;
+    $("radar-task-counts").setAttribute("aria-label",db.section==="tasks"?"Lifetime task counts":section.label+" counts");
+    $("radar-driver-scan").hidden=db.section!=="drivers";
+    $("radar-driver-settings").hidden=db.section!=="drivers" || !checkoutAccount();
+    $("radar-driver-settings").innerHTML=checkoutAccount()?
+      '<details class="radar-options"><summary>Driver settings</summary>'+driverLocationControls()+
         (!SNAuth.activeRoles().driver?'<button class="sheet-go" data-act="enable-delivery">Enable delivery driver</button>':'')+'</details>':"";
-    if (!account) {status.textContent="Sign in to see task history and statistics.";return;}
-    status.textContent="Loading tasks…";
-    var filters=Object.fromEntries(new FormData(form));
-    if (filters.city==="@view") {
-      filters.city="";
-      filters.bounds=radarTaskScope?.bounds;
-    }
-    var data=await commerceRequest("radar",{...filters,offset:radarTaskOffset});
-    if (serial!==radarTasksRequest || !radarExpanded || account!==checkoutAccount()) return;
-    if (!data?.ok) {status.textContent="Task statistics are unavailable. Use Refresh statistics to retry.";return;}
-    var scope=data.network?"SpaceNet network":"Your tasks";
-    status.textContent=scope+" · "+Number(data.outstanding || 0).toLocaleString()+" open";
+  }
+  function radarPaintCounts(counts={}, network=false) {
+    var state=radarFilter(), labels=radarGroups[radarDashboard.section].counts;
+    var focused=$("radar-task-counts").contains(document.activeElement)?document.activeElement.dataset.state:null;
+    $("radar-task-counts").innerHTML=Object.entries(labels).map(([code,label])=>{
+      var value=counts[code], count=Number(value || 0).toLocaleString();
+      var pulse=network && code==="pending" && value>0;
+      return '<button class="sheet-go'+(pulse?' radar-pending':'')+'" type="button" data-state="'+code+
+        '" aria-controls="radar-results" aria-expanded="'+(state.state===code)+'">'+label+' <b>'+(value==null?"–":count)+'</b></button>';
+    }).join("");
+    if (focused) $("radar-task-counts").querySelector('[data-state="'+focused+'"]')?.focus({preventScroll:true});
+  }
+  async function loadRadarTasks(append=false, refit=true) {
+    if (!radarExpanded || !radarDashboard) return;
+    var db=radarDashboard, state=radarFilter(), section=radarGroups[db.section];
+    var status=$("radar-task-status"), table=$("radar-task-rows"), more=$("radar-task-more");
+    var account=checkoutAccount(), serial=++radarTasksRequest;
     if (!append) {
-      var city=form.elements.city, previous=city.value;
-      city.replaceChildren(new Option("All locations",""),...(radarTaskScope?.bounds?[new Option("Visible map area","@view")]:[]),
-        ...(data.cities || []).map(name=>new Option(name,name)));
-      city.value=Array.from(city.options).some(option=>option.value===previous)?previous:"";
-      var a=data.attention || [], m=data.counts || {}, d=data.drivers || {};
-      attention.innerHTML=radarTaskRowsMarkup(a.slice(0,4)) || '<p class="note">No open tasks.</p>';
-      if (a.length>4 || data.outstanding>4) attention.insertAdjacentHTML("beforeend",'<button class="sheet-go" data-act="radar-show-open">Show all open tasks</button>');
-      counts.innerHTML='<h3>Lifetime tasks</h3>'+radarCountsMarkup([["Total",m.total],["Completed",m.completed],["Pending",m.pending],
-        ["Ongoing",m.ongoing],["Cancelled",m.cancelled],["Problems",m.problems],["Delayed",m.delayed]]);
-      driverCounts.innerHTML=radarCountsMarkup([[data.network?"All listed drivers":"My driver record",d.total],["Online",d.online],["Assigned",d.assigned],
-        ["SpaceNet",d.native],["Partners",d.partner],["Guests",d.guest]]);
+      db.offset=0;
+      table.replaceChildren();
+      $("radar-record").hidden=true;
+      $("radar-record").replaceChildren();
+      $("radar-results").hidden=state.state===null;
+      radarTaskRows.clear();
+      radarSetMapRows([]);
+      radarPaintCounts();
     }
-    var rows=data.rows || [];
-    table.insertAdjacentHTML("beforeend",radarTaskRowsMarkup(rows) || (!append?'<p class="note">No tasks match these filters.</p>':""));
-    radarTaskOffset+=rows.length;
-    more.hidden=!data.more;
+    more.hidden=true;
+    if (!account) {status.textContent="Sign in to browse "+section.label.toLowerCase()+"." ;return;}
+    status.textContent="Loading "+section.label.toLowerCase()+"…";
+    var result=await commerceRequest("radar",{
+      section:db.section, kind:state.kind, state:state.state==="total"?null:state.state,
+      sort:state.sort,query:state.query,offset:db.offset,
+      bounds:db.scope.bounds,polygons:db.scope.polygons,
+      map:!append && (state.state!==null || db.showMap)
+    });
+    if (serial!==radarTasksRequest || !radarExpanded || account!==checkoutAccount()) return;
+    if (!result?.ok) {
+      status.textContent="Could not load "+section.label.toLowerCase()+". Press Apply to retry.";
+      return;
+    }
+    db.network=result.network;
+    if (!append) {
+      radarPaintCounts(result.counts,result.network);
+      if (db.section==="vendors") {
+        db.categories=result.categories || [];
+        radarSelectOptions($("radar-task-filters").elements.kind,[["","All categories"],...db.categories.map(name=>[name,name])],state.kind);
+      }
+      db.performance=result.performance || {};
+      radarSetMapRows(result.map_rows || []);
+      if (refit && db.scope.level==="global" && result.map_rows?.length && radarHasPoint(result.map_rows[0])) {
+        intro=false;
+        settleTier(2,result.map_rows[0],true);
+      } else if (refit && db.scope.level==="city" && cityOn && radarMapPins.length) {
+        radarFitCity(L.latLngBounds(radarMapPins.map(pin=>pin.point)),16);
+      }
+    }
+    if (state.state!==null) {
+      table.insertAdjacentHTML("beforeend",(result.rows || []).map(radarRowMarkup).join("") ||
+        (!append?'<p class="note">No records match these filters.</p>':""));
+      db.offset+=(result.rows || []).length;
+      more.hidden=!result.more;
+    }
+    var matched=Number(result.matched ?? result.counts?.total ?? 0);
+    var parts=[db.areaLabel,db.section==="tasks" ? (result.network?"Network":"Your tasks") : "",matched.toLocaleString()+" found"];
+    if (result.map_limited) parts.push("Map shows up to 250 results. Narrow the area or filters to see others.");
+    else if (!append && result.map_rows?.some(row=>radarHasPoint(row.customer))) parts.push("Dashed lines show delivery stops.");
+    status.textContent=parts.filter(Boolean).join(" · ");
+  }
+  async function radarChangeScope(level, point, city) {
+    if (!radarExpanded) return;
+    var db=radarDashboard, revision=++radarScopeRequest;
+    point=point || (cityOn && map ? map.getCenter() : regionLevel && regionMap ? regionMap.getCenter() : aim || here || pointUnder());
+    if (!point) point={lat:36.434,lng:28.226};
+    var country;
+    if (level==="national") {
+      await countryOutlinesRequest;
+      if (!radarExpanded || revision!==radarScopeRequest) return;
+      var countries=eventOutlines.map(row=>[row[0],row[0]]).sort((a,b)=>a[1].localeCompare(b[1]));
+      country=eventCountry(point);
+      if (db.country) country=eventOutlines.find(row=>row[0]===db.country) || country;
+      country=country || eventOutlines.find(row=>row[0]==="Greece");
+      if (!country) {$("radar-task-status").textContent="Country boundaries are unavailable.";return;}
+      if (!country[1].some(poly=>insideCountryRing(point,poly[1][0]))) {
+        var box=country[1][0][0];
+        point={lat:(box[1]+box[3])/2,lng:(box[0]+box[2])/2};
+      }
+      radarSelectOptions($("radar-country"),countries,country[0]);
+    }
+    setGpsFollowing(false);
+    if (level==="global") {
+      leaveCityMap();
+      if (regionLevel) hideRegions();
+      intro=false; aim=point;
+      settleTier(2,point,true);
+      paintViewBtn();
+    } else if (level==="city") {
+      if (city && (!cityTaskArea || cityTaskArea.name!==city || !cityTaskArea.bounds.contains(point))) {
+        focusCity(point,city,L.latLng(point).toBounds(14000));
+      }
+      else if (city && !cityOn) openCity(point);
+      else if (!cityOn) openCity(point);
+      if (city || !db.city) centerStreetMap(point,city?14:Math.max(14,map.getZoom()));
+    } else {
+      leaveCityMap();
+      showRegions(point,country,true);
+    }
+    var area=currentTaskArea();
+    db.scope=area.scope;
+    if (db.scope.polygons && JSON.stringify(db.scope.polygons).length>85000) delete db.scope.polygons;
+    db.areaLabel=area.title;
+    db.center=point;
+    db.country=country?.[0] || "";
+    db.city=level==="city" ? city || area.locality || "" : "";
+    db.showMap=true;
+    radarPaintControls();
+    loadRadarTasks();
+  }
+  function radarMapMoved(activeMap) {
+    if (!radarExpanded || radarDashboard.scope.level!=="international" || activeMap!==regionMap) return;
+    var bounds=taskBounds(activeMap.getBounds());
+    if (JSON.stringify(radarDashboard.scope.bounds)===JSON.stringify(bounds)) return;
+    radarDashboard.scope.bounds=bounds;
+    loadRadarTasks(false,false);
+  }
+  async function radarFindCity(event) {
+    event.preventDefault();
+    var form=event.currentTarget, city=form.elements.city.value.trim();
+    if (!city) return;
+    var revision=++radarScopeRequest;
+    $("radar-task-status").textContent="Finding "+city+"…";
+    var data=await fetchJson("/api/find?"+new URLSearchParams({city}),{signal:AbortSignal.timeout(8500)});
+    if (!radarExpanded || revision!==radarScopeRequest) return;
+    var found=data?.places?.find(radarHasPoint);
+    if (!found) {$("radar-task-status").textContent="No city found. Try the city and country.";return;}
+    radarChangeScope("city",found,found.name || city);
+  }
+  function radarMapKey(role,point,reference) {
+    return role+":"+(reference || point.lat.toFixed(5)+","+point.lng.toFixed(5));
+  }
+  function radarSetMapRows(rows) {
+    radarMapRows=rows;
+    radarMapLines=[];
+    var pins=new Map(), tasks=radarDashboard?.section==="tasks";
+    function add(role,point,ref,record,label) {
+      if (!radarHasPoint(point)) return;
+      var key=radarMapKey(role,point,role==="customer" && ref ? ref+":"+point.lat+":"+point.lng : ref);
+      var pin=pins.get(key);
+      if (!pin) {
+        pin={role,point,label,ref,keys:[],counts:{pending:0,ongoing:0,completed:0,cancelled:0},team:point.team};
+        pins.set(key,pin);
+      }
+      pin.keys.push(radarRecordKey(record));
+      if (Object.hasOwn(pin.counts,record.state)) pin.counts[record.state]++;
+    }
+    for (var row of rows) {
+      if (!radarHasPoint(row)) continue;
+      if (!tasks) {
+        var isDriver=radarDashboard.section==="drivers";
+        add(isDriver?"driver":"vendor",isDriver?{...row,team:row.kind}:row,row.id,row,row.name);
+        continue;
+      }
+      add("vendor",row,row.shop_ref,row,row.name);
+      add("customer",row.customer,row.customer?.ref,row,"Delivery customer");
+      add("driver",row.driver,row.driver?.ref,row,"Delivery driver");
+      if (radarHasPoint(row.customer)) {
+        var points=[row,row.customer];
+        if (radarHasPoint(row.driver) && ["pending","ongoing"].includes(row.state)) points.unshift(row.driver);
+        radarMapLines.push({key:radarRecordKey(row),points});
+      }
+    }
+    radarMapPins=Array.from(pins.values());
+    radarPaintMap();
+  }
+  function radarMapIcon(pin) { return {vendor:"🏪",driver:"🏍",customer:"👤"}[pin.role]; }
+  function radarPinCounts(pin) { return radarDashboard.performance?.[pin.role+":"+pin.ref] || pin.counts; }
+  function radarPinLabel(pin) {
+    return pin.label+(radarDashboard?.network && radarDashboard.section==="tasks" ? " · "+
+      Object.entries(radarPinCounts(pin)).map(([kind,n])=>n+" "+kind).join(" · ") : "");
+  }
+  function radarPinBadge(pin) {
+    if (radarDashboard.section!=="tasks") return "";
+    var stats=radarPinCounts(pin), codes={pending:"P",ongoing:"→",completed:"✓",cancelled:"×"};
+    var values=radarDashboard.network ? Object.keys(codes).filter(key=>stats[key]>0).map(key=>
+      '<b'+(key==="pending"?' class="radar-pending"':'')+'>'+Number(stats[key]).toLocaleString()+codes[key]+'</b>') : [];
+    return '<span class="radar-badge">'+(values.join(" · ") || pin.keys.length)+'</span>';
+  }
+  function radarPaintMap() {
+    radarMapLayer?.remove();
+    radarMapLayer=null;
+    radarSelectedLine=null;
+    var active=cityOn ? map : regionLevel ? regionMap : null;
+    if (!active || !(radarMapPins.length || radarMapLines.length)) return;
+    radarMapLayer=L.layerGroup().addTo(active);
+    for (var line of radarMapLines) {
+      L.polyline(line.points,{color:"#71caff",weight:3,opacity:.8,dashArray:"5 5",className:"radar-task-route",bubblingMouseEvents:false})
+        .addTo(radarMapLayer).on("click",()=>radarOpenRecord(line.key));
+    }
+    for (var pin of radarMapPins) {
+      L.marker(pin.point,{
+        icon:L.divIcon({className:"radar-map-pin"+(pin.role==="driver" && pin.team!=="native"?" radar-other":""),html:radarMapIcon(pin)+radarPinBadge(pin),iconSize:[26,26],iconAnchor:[13,13]}),
+        title:radarPinLabel(pin),alt:radarPinLabel(pin),zIndexOffset:420,bubblingMouseEvents:false
+      }).addTo(radarMapLayer).on("click",()=>radarOpenPin(pin));
+    }
+  }
+  function radarDrawGlobe() {
+    if (!radarExpanded || cityOn || regionLevel || !radarMapPins.length) return;
+    ctx.save();
+    ctx.strokeStyle="#77caff"; ctx.lineWidth=1.5; ctx.setLineDash([3,3]);
+    for (var line of radarMapLines) {
+      ctx.beginPath();
+      var previous=null;
+      for (var point of line.points) {
+        var p=project(point.lat,point.lng,cam);
+        if (p) {if (previous) ctx.lineTo(p.x,p.y);else ctx.moveTo(p.x,p.y);}
+        previous=p;
+      }
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    ctx.textAlign="center"; ctx.textBaseline="middle";
+    for (var pin of radarMapPins) {
+      var p=project(pin.point.lat,pin.point.lng,cam);
+      if (!p) continue;
+      ctx.fillStyle="#08233c";
+      ctx.beginPath(); ctx.arc(p.x,p.y,11,0,Math.PI*2); ctx.fill(); ctx.stroke();
+      ctx.fillStyle="#eaf9ff"; ctx.font="11px system-ui";
+      ctx.fillText(radarDashboard.section==="tasks"?pin.keys.length:radarMapIcon(pin),p.x,p.y);
+    }
+    ctx.restore();
+  }
+  function radarGlobeClick(point) {
+    if (!radarExpanded) return false;
+    var best=null, nearest=16;
+    for (var pin of radarMapPins) {
+      var p=project(pin.point.lat,pin.point.lng,cam);
+      var distance=p?Math.hypot(p.x-point.x,p.y-point.y):Infinity;
+      if (distance<nearest) {nearest=distance;best=pin;}
+    }
+    if (best) radarOpenPin(best);
+    return !!best;
+  }
+  function radarFitCity(bounds, maxZoom) {
+    fittingRoute=true;
+    try {
+      map.fitBounds(bounds,{paddingTopLeft:[24,$("top").getBoundingClientRect().bottom+18],
+        paddingBottomRight:[24,Math.min(drawerH+24,innerHeight-126)],maxZoom,animate:false});
+    } finally {fittingRoute=false;}
+  }
+  function radarFocusRecord(row, useRoads) {
+    if (!radarHasPoint(row)) return;
+    setGpsFollowing(false);
+    if (!cityOn) openCity(row);
+    var line=radarMapLines.find(candidate=>candidate.key===radarRecordKey(row));
+    radarPaintMap();
+    if (!line) {centerStreetMap(row,17);return;}
+    var selected=L.polyline(line.points,{color:"#b9edff",weight:5,dashArray:"6 5",className:"radar-selected-route",
+      bubblingMouseEvents:false}).addTo(radarMapLayer);
+    radarSelectedLine=selected;
+    var fit=()=>radarFitCity(selected.getBounds(),17);
+    fit();
+    if (!useRoads) return;
+    var coordinates=line.points.map(p=>p.lng+","+p.lat).join(";");
+    fetchJson("https://router.project-osrm.org/route/v1/driving/"+coordinates+"?overview=simplified&geometries=geojson",
+      {signal:AbortSignal.timeout(5500)}).then(data=>{
+      if (radarSelectedLine!==selected) return;
+      var points=data?.routes?.[0]?.geometry?.coordinates;
+      if (points?.length>1) {
+        selected.setLatLngs(points.map(([lng,lat])=>[lat,lng]));
+        selected.setStyle({dashArray:null});fit();
+      }
+    });
+  }
+  function radarOpenPin(pin) {
+    if (pin.keys.length===1) {radarOpenRecord(pin.keys[0]);return;}
+    var records=pin.keys.map(key=>radarTaskRows.get(key) || radarMapRows.find(row=>radarRecordKey(row)===key)).filter(Boolean);
+    var panel=$("radar-record");
+    $("radar-results").hidden=false;
+    panel.hidden=false;
+    panel.innerHTML='<header><b>'+escHtml(pin.label)+'</b><button type="button" class="sheet-go" data-radar-record-close>Back to list</button></header>'+
+      (radarDashboard.network?'<p>'+escHtml(Object.entries(radarPinCounts(pin)).map(([state,count])=>count+" "+state).join(" · "))+'</p>':"")+
+      '<div class="radar-pin-results">'+records.map(radarRowMarkup).join("")+'</div>';
+    if (!cityOn && radarHasPoint(pin.point)) {openCity(pin.point);radarPaintMap();}
+    centerStreetMap(pin.point,17);
+    panel.scrollIntoView({block:"nearest"});
+  }
+  async function radarOpenRecord(key) {
+    var mapped=radarMapRows.find(item=>radarRecordKey(item)===key);
+    var row={...radarTaskRows.get(key),...mapped};
+    if (!row.id) return;
+    var panel=$("radar-record"), group=radarDashboard.section, state=radarGroups[group].counts[row.state] || row.state;
+    var request=radarTasksRequest;
+    panel.dataset.key=key;
+    if (!mapped && group==="tasks" && ["delivery","order"].includes(row.kind) && radarHasPoint(row)) {
+      panel.innerHTML='<p class="note">Loading the route…</p>';
+      panel.hidden=false;
+      var result=await commerceRequest("radar",{section:"tasks",kind:row.kind,record:row.id,map:true});
+      if (!radarExpanded || request!==radarTasksRequest || panel.dataset.key!==key || panel.hidden) return;
+      var point=result?.map_rows?.[0];
+      if (point) {Object.assign(row,point);radarSetMapRows([...radarMapRows,point]);}
+    }
+    radarTaskRows.set(key,row);
+    $("radar-results").hidden=false;
+    panel.hidden=false;
+    panel.innerHTML='<header><b>'+escHtml(row.name)+'</b><button class="sheet-go" type="button" data-radar-record-close>Back to list</button></header>'+
+      '<p>'+escHtml([radarKindLabel(row),state,row.city,row.stage?.replaceAll("_"," "),row.created?new Date(row.created).toLocaleString():"",
+        row.delayed?"Delayed":row.problem?"Needs review":""].filter(Boolean).join(" · "))+'</p>'+
+      (group==="tasks" && (!radarHasPoint(row.customer)) ? '<p class="note">'+(["delivery","order"].includes(row.kind)?
+        "No delivery destination available for this record.":"This task has no delivery route.")+'</p>':"")+
+      (group==="drivers" && !radarHasPoint(row)?'<p class="note">No live location available.</p>':"")+
+      (row.kind==="delivery" || (row.shop_ref && group==="vendors" && row.state==="listed") ?
+        '<button class="sheet-go" type="button" data-radar-open="'+escHtml(key)+'">'+(group==="vendors"?"Open storefront":"Open delivery actions")+'</button>':"");
+    radarFocusRecord(row,true);
+    panel.scrollIntoView({block:"nearest"});
+  }
+  async function radarOpenActions(key, button) {
+    var row=radarTaskRows.get(key);
+    if (!radarExpanded || !row) return;
+    var saved=radarDashboard, request=radarTasksRequest;
+    if (row.kind==="delivery" && saved.section==="tasks") {
+      button.disabled=true;
+      var order=trackedOrders.find(item=>item.id===row.id) || (await commerceRequest("delivery",{id:row.id}))?.order;
+      if (!radarExpanded || request!==radarTasksRequest || !button.isConnected) return;
+      if (!order) {button.disabled=false;$("radar-task-status").textContent="Delivery actions are unavailable for this account.";return;}
+      openTrackedOrder(row.id,order);
+    } else if (saved.section==="vendors" && radarHasPoint(row)) {
+      visitWorkspaceVendor({id:row.id,name:row.name,lat:row.lat,lng:row.lng,category:row.kind});
+    } else return;
+    radarReturn={dashboard:saved,account:checkoutAccount()};
+    $("radar-return").hidden=false;
   }
   function openRadarTasks() {
     if (!radarExpanded) {toggleRadar();return;}
     $("drawer-tools").scrollTop=0;
     $("radar-close").focus({preventScroll:true});
-    loadRadarTasks();
   }
-  async function openRadarTask(id) {
-    var row=radarTaskRows.get(id);
-    if (!row) return;
-    if (row.kind==="delivery") {
-      var order=trackedOrders.find(item=>item.id===id);
-      if (!order) order=(await commerceRequest("delivery",{id}))?.order;
-      if (order) openTrackedOrder(id,order);
-      return;
+  function bindRadarDashboard() {
+    $("radar-scopes").onclick=event=>{
+      var level=event.target.closest("[data-scope]")?.dataset.scope;
+      if (level) radarChangeScope(level);
+    };
+    $("radar-country").onchange=function(){radarDashboard.country=this.value;radarChangeScope("national");};
+    $("radar-city-form").onsubmit=radarFindCity;
+    $("radar-groups").onclick=event=>{
+      var section=event.target.closest("[data-section]")?.dataset.section;
+      if (!section || section===radarDashboard.section) return;
+      radarDashboard.section=section;
+      radarPaintControls();paintCityRadar();paintFleetVisibility();loadRadarTasks();
+    };
+    $("radar-task-counts").onclick=event=>{
+      var state=event.target.closest("[data-state]")?.dataset.state;
+      if (!state) return;
+      var filter=radarFilter();
+      filter.state=filter.state===state ? null : state;
+      loadRadarTasks();
+    };
+    var form=$("radar-task-filters");
+    function apply() {
+      var filter=radarFilter();
+      Object.assign(filter,Object.fromEntries(new FormData(form)));
+      filter.state ??="total";
+      loadRadarTasks();
     }
-    if (row.kind==="order") {openOrderHolds(id);return;}
-    var shop=row.shop_ref && [row.lat,row.lng].every(Number.isFinite) ? {id:row.shop_ref,name:row.name,lat:row.lat,lng:row.lng} : null;
-    if (!shop) return;
-    if (row.kind==="booking") openStorefrontBookings(shop);
-    else if (row.kind==="space_booking") openMapSpaceBookings(shop);
-    else openPosHistory(shop);
+    form.onsubmit=event=>{event.preventDefault();apply();};
+    form.onchange=event=>{if (event.target.tagName==="SELECT") apply();};
+    $("radar-task-more").onclick=()=>loadRadarTasks(true);
+    $("radar-results").onclick=event=>{
+      var button=event.target.closest("button");
+      if (button?.dataset.radarRecord) radarOpenRecord(button.dataset.radarRecord);
+      if (button?.dataset.radarOpen) radarOpenActions(button.dataset.radarOpen,button);
+      if (button?.hasAttribute("data-radar-record-close")) {
+        $("radar-record").hidden=true;
+        $("radar-results").hidden=radarFilter().state===null;
+        radarPaintMap();
+      }
+    };
+    $("radar-return").onclick=()=>{
+      var saved=radarReturn;
+      if (saved?.account===checkoutAccount()) toggleRadar(saved.dashboard);
+    };
+    for (var name of ["spacenet:signed-in","spacenet:signed-out"]) window.addEventListener(name,()=>{
+      radarReturn=null;
+      $("radar-return").hidden=true;
+      if (radarExpanded) {radarPaintControls();loadRadarTasks();}
+    });
   }
+
   function syncRadarHud() {
     var origin=radarOrigin(), account=checkoutAccount(), rows=[];
     if (cityOn && origin && account && account===fleetPinAccount) {
@@ -8633,13 +8997,6 @@
     }).join("");
     paintRadarMarkup($("sn-radar-blips"),blips);
     if (!radarExpanded) return;
-    paintRadarMarkup($("radar-drawer-blips"),blips);
-    paintRadarMarkup($("radar-targets"),rows.map(p=>'<button type="button" class="sheet-go" data-act="radar-driver" data-id="'+escHtml(p.key)+'">'+
-      '<span class="'+p.dot+'" aria-hidden="true"></span><span>'+escHtml(p.row.name)+' <small>'+fleetTeamLabels[p.row.team]+' · '+
-      (p.km<1 ? Math.round(p.km*1000)+" m" : p.km.toFixed(1)+" km")+'</small></span></button>').join(""));
-    var heading=(radarPosition || here ? "Your location" : origin ? "Map center" : "Waiting for location")+
-      (radarHeading===null ? " · North up" : " · Facing "+Math.round(radarHeading)+"°");
-    if ($("radar-heading").textContent!==heading) $("radar-heading").textContent=heading;
     var status = radarTeam==="off" ? "Driver pins are hidden." :
       !account ? "Sign in to see nearby drivers." :
       fleetAvailability==="restricted" ? "Driver locations are available to approved drivers, ambassadors, and the owner." :
@@ -8665,6 +9022,11 @@
     radarExpanded=false;
     radarTasksRequest++;
     radarTaskRows.clear();
+    radarSetMapRows([]);
+    $("radar-task-rows").replaceChildren();
+    $("radar-record").replaceChildren();
+    radarDashboard=null;
+    radarScopeRequest++;
     radarSession++;
     if (radarWatch!==null) navigator.geolocation?.clearWatch(radarWatch);
     radarWatch=null;
@@ -8702,12 +9064,10 @@
     radarLocating=true;
     radarWatch=navigator.geolocation.watchPosition(function (fix) {
       if (session!==radarSession) return;
-      var first=!radarPosition;
       var point={lat:fix.coords.latitude,lng:fix.coords.longitude};
-      var update=first || haversineKm(radarPosition,point)>.04;
+      var update=!radarPosition || haversineKm(radarPosition,point)>.04;
       radarLocating=false;
       radarPosition=point;
-      if (first) centerRadar();
       paintCityRadar();
       paintFleetVisibility();
       syncRadarHud();
@@ -8723,14 +9083,18 @@
     },{enableHighAccuracy:true,timeout:10000,maximumAge:10000});
     syncRadarHud();
   }
-  async function toggleRadar() {
+  async function toggleRadar(saved) {
     if (radarExpanded) {
       if (drawerH<=collapsedDrawerH()+8) setDrawerHeight(offerDrawerH());
       else { closeRadar();setDrawerHeight(collapsedDrawerH()); }
       return;
     }
     resetMapDrawer();
-    radarTaskScope=currentTaskArea().scope;
+    var area=currentTaskArea();
+    radarDashboard=saved || {scope:area.scope,areaLabel:area.title,section:"tasks",city:cityOn?area.locality:"",
+      center:area.center,country:chosenNation && regionLevel==="National"?chosenNation[0]:"",
+      categories:[],filters:Object.fromEntries(Object.keys(radarGroups).map(section=>[section,
+        {state:null,kind:"",query:"",sort:section==="tasks"?"newest":"name"}]))};
     radarExpanded=true;
     var session=++radarSession;
     showRadarDetection(null);
@@ -8738,13 +9102,12 @@
     setDrawerHeight(offerDrawerH());
     $("drawer-tools").scrollTop=0;
     $("radar-close").focus({preventScroll:true});
-    if (!cityOn && here) centerRadar();
-    paintPublicOffers();
     paintCityRadar();
     paintFleetVisibility();
     watchRadarLocation();
     syncRadarHud();
-    loadRadarTasks();
+    if (saved || radarDashboard.scope.level==="national") radarChangeScope(radarDashboard.scope.level,radarDashboard.center,radarDashboard.city);
+    else {radarPaintControls();loadRadarTasks();}
     refreshFleetMap();
     try {
       if(window.DeviceOrientationEvent?.requestPermission && await DeviceOrientationEvent.requestPermission()!=="granted") return;
@@ -8760,8 +9123,11 @@
     cityRadarRange=null;
     cityRadarCenter=null;
   }
+  function radarScanActive() {
+    return radarExpanded && radarDashboard.section==="drivers" && $("radar-driver-scan").open && cityOn;
+  }
   function paintCityRadar() {
-    var origin=radarExpanded && cityOn && radarTeam!=="off" && radarOrigin();
+    var origin=radarScanActive() && radarTeam!=="off" && radarOrigin();
     if (!origin) {clearCityRadar();return;}
     var point=[origin.lat,origin.lng], radius=radarRange*1000;
     if (!cityRadarRange) {
@@ -8796,18 +9162,14 @@
     bindNews();
     $("radar-team").value=radarTeam;
     $("radar-range").value=String(radarRange);
-    $("radar-task-filters").onsubmit=function(event){event.preventDefault();loadRadarTasks();};
-    $("radar-task-filters").onchange=()=>{
-      $("radar-task-history").open=true;
-      loadRadarTasks();
-    };
-    $("radar-task-more").onclick=()=>loadRadarTasks(true);
-    window.addEventListener("spacenet:signed-in",()=>loadRadarTasks());
-    window.addEventListener("spacenet:signed-out",()=>loadRadarTasks());
+    bindRadarDashboard();
     $("radar-close").onclick=function () {
       closeRadar();
       setDrawerHeight(collapsedDrawerH());
       $("sn-radar").focus({preventScroll:true});
+    };
+    $("radar-driver-scan").ontoggle=()=>{
+      paintCityRadar();paintFleetVisibility();syncRadarHud();refreshFleetMap();
     };
     $("radar-center").onclick=function () {
       centerRadar();
@@ -8929,13 +9291,6 @@
       if (act==="globe-topic-save" && newsQuery) changeGlobeTopic(newsQuery,isGlobeTopicSaved(newsQuery));
       if (act==="globe-topic-open" && globeView.topics.includes(id)) researchNews(id);
       if (act==="globe-topic-remove" && globeView.topics.includes(id)) changeGlobeTopic(id,true);
-      if(act==="radar-driver") {
-        var driver=fleetMapMarkers.get(id);
-        if (driver && driver.row.team!=="client" && radarTeamVisible(driver.row.team)) {
-          driver.map.panTo(driver.pin.getLatLng());
-          openFleetPin(driver);
-        }
-      }
       if (act === "hide") { closeJobs(); setDrawerHeight(collapsedDrawerH()); paintDrawerContent(); }
       if (act === "open-architect") { openArchitectAt(listPt); }
       if (act === "vendor-confirm-order") { vendorConfirmOrder(id); }
@@ -9010,14 +9365,6 @@
       if (act === "track-order") openTrackedOrder(id);
       if (act === "delivery-resolve") openDeliveryResolution(driverAssignment?.id===id ? driverAssignment : trackedOrders.find(row=>row.id===id));
       if (act === "area-news") openTaskManager();
-      if (act === "radar-task") openRadarTask(id);
-      if (act === "radar-show-open") {
-        $("radar-task-filters").reset();
-        $("radar-task-filters").elements.state.value="open";
-        $("radar-task-history").open=true;
-        loadRadarTasks();
-        $("radar-task-history").scrollIntoView({block:"start"});
-      }
       if (act === "delivery-route") {
         var delivery=driverAssignment?.id===id ? driverAssignment : trackedOrders.find(row=>row.id===id) || inspectedOrder;
         if(delivery?.id===id) drawAcceptedRoute(delivery);
@@ -9143,7 +9490,7 @@
           var item=Object.assign({category:""},previous,{name:fields.product.value,price:Number(fields.price.value),quantity:Number(fields.stock.value),volume_ml:Number(fields.volume.value) || null,
             note:fields.note.value,photo,offer_type:fields.offer_type.value,from:fields.from.value,until:fields.until.value,days});
           var response=await fetchJson("/api/vendor-menu?vendor="+encodeURIComponent(selectedShop.id),{method:"POST",headers:{Authorization:"Bearer "+authToken(),"Content-Type":"application/json"},body:JSON.stringify({items:[item],index:previous?i:null,previous:previous})});
-          if(response?.items && vendor===selectedShop){vendor.menu=response.items;vendor.menuStored=true;cart.items={};form.remove();refreshPublicOffers();renderVendorShop();}
+          if(response?.items && vendor===selectedShop){vendor.menu=response.items;vendor.menuStored=true;cart.items={};form.remove();renderVendorShop();}
           else {submit.disabled=false;form.querySelector("p").textContent="Could not save item.";}
         };
       }
@@ -9184,14 +9531,8 @@
       if (act === "storefront-sales" && vendor) openPosHistory(vendor);
       if (act === "storefront-pickup" && vendor) openStorefrontPickup(vendor);
       if (act === "storefront-order" && vendor) resumeCheckout();
-      if (act === "install-dismiss") {$("sn-install-entry").hidden=true;}
-      if (act === "install-container") promptInstall();
       if (act === "home-device") openDeviceSettings(id);
       if (act === "home-resources") $("sn-resources").click();
-      if (act === "open-public-offer") {
-        var offer=publicOffers.find(row=>row.id===id);
-        if (offer) visitWorkspaceVendor({id:offer.vendor_ref,name:offer.vendor_name,lat:offer.lat,lng:offer.lng});
-      }
       if (act === "map-pin-settings") openPinSettings();
       if (act === "owner-gps-share") {
         locate(async point=>{
@@ -10031,7 +10372,6 @@
           if (!form.isConnected) return;
           reply = await request({ kind: "map-vendor-save", ...business, lat: +form.dataset.lat, lng: +form.dataset.lng,
             item: { name: item, note, photo, price, from, until, days, offer_type } });
-          if (reply?.ok) refreshPublicOffers();
           if (reply?.vendor && form.isConnected) {
             var saved = await request({ kind: "map-vendor-location", vendor: reply.vendor });
             if (saved?.ok && form.isConnected) { roleState = null; showVendor({ ...saved.vendor, ...business }); }
@@ -10143,17 +10483,13 @@
     return { section, syncConversation, resetConversation, rolesMarkup, loadRoles, roleRequest, submit, click, openCorrection, supportDesk, signOut };
   }
 
-  var installPrompt = null;
   var deferredBuild = "";
   var offlineInstall = false;
   window.addEventListener("beforeinstallprompt", function (event) {
     event.preventDefault();
-    installPrompt = event;
   });
   window.addEventListener("appinstalled", function () {
-    installPrompt = null;
     offlineInstall = true;
-    $("sn-install-entry").hidden = true;
     if ($("sn-device-mesh")) openDeviceHub();
   });
   function runningInstalled() {
@@ -10195,11 +10531,8 @@
   var deviceRoles = {unassigned:"Unassigned","carry-on":"Carry-on",healthcare:"Healthcare",flip:"Flip device","data-center":"Data center","mining-rig":"Mining rig"};
   var deviceMesh = [], deviceMeshAccount = "";
   async function openDeviceHub() {
-    $("sn-install-entry").hidden=true;
     var me=checkoutAccount();
-    var install = runningInstalled() ? '<p class="note">SpaceNet is running in its own window.</p>' :
-      '<button class="home-update-button" data-act="install-container">Install SpaceNet · AV€</button><p id="sn-install-help" role="status"></p>';
-    showDrawerPlacement("Install and connected devices",install +
+    showDrawerPlacement("Connected devices",
       '<p class="note">Keep SpaceNet open on your linked devices and choose which resources to share. Verified sharing uses the SpaceNet reward rules.</p>' +
       (me ? '<div id="sn-device-mesh" role="status">Connecting to your devices…</div>' :
         '<button class="sheet-go" data-act="home-account">Sign in to link devices</button>') +
@@ -10228,27 +10561,6 @@
       '<path class="'+(i<others.length?"connected":"")+'" d="M50 49 L'+x+' '+y+'"/>').join("")+'</svg>'+
       (center?node(center,[50,49]):'')+others.slice(0,8).map((row,i)=>node(row,positions[i])).join("")+'</div>'+
       (others.length>8?'<div class="device-list">'+others.slice(8).map(row=>node(row)).join("")+'</div>':'');
-  }
-  async function promptInstall() {
-    var result=$("sn-install-help");
-    if (runningInstalled()) { openDeviceHub(); return; }
-    if (installPrompt) {
-      var deferred=installPrompt;
-      installPrompt=null;
-      try {
-        await deferred.prompt();
-        var answer=await deferred.userChoice;
-        if (answer?.outcome==="accepted") {
-          offlineInstall=true;
-          $("sn-install-entry").hidden=true;
-          openDeviceHub();
-          return;
-        }
-      } catch {}
-    }
-    if (result?.isConnected) result.textContent = /iPhone|iPad/i.test(navigator.userAgent) || navigator.platform==="MacIntel" && navigator.maxTouchPoints>1 ?
-      "Open Safari’s Share menu and tap Add to Home Screen. Enable Open as Web App if Safari shows that choice." :
-      "Open the browser menu and choose Install SpaceNet or Add to Home screen.";
   }
   function openDeviceSettings(id) {
     if (deviceMeshAccount!==checkoutAccount()) return;
@@ -10287,11 +10599,7 @@
       else {save.disabled=false;form.querySelector('[role="status"]').textContent="Could not save device settings.";}
     };
   }
-  function bindInstall() {
-    $("sn-install-entry").hidden=runningInstalled();
-    if (!$("sn-install-entry").hidden && drawerH===collapsedDrawerH()) {
-      setDrawerHeight(120);
-    }
+  function bindAutomaticUpdates() {
     setInterval(checkAutomaticUpdate,60000);
     window.addEventListener("focus",checkAutomaticUpdate);
     navigator.serviceWorker?.addEventListener("message",event=>{
@@ -10337,27 +10645,6 @@
     layoutQuickSliders();
   }
 
-  var publicOffers = [];
-  var publicOfferLoaded = false;
-  async function refreshPublicOffers() {
-    var data=await fetchJson("/api/vendor-offers",{cache:"no-store",signal:AbortSignal.timeout(7000)});
-    if (!Array.isArray(data?.offers)) return;
-    publicOffers=data.offers;
-    publicOfferLoaded=true;
-    if (radarExpanded) paintPublicOffers();
-  }
-  function paintPublicOffers() {
-    $("radar-offer-count").textContent=publicOffers.length ? "· "+publicOffers.length : "";
-    paintRadarMarkup($("sn-public-offer-list"),publicOffers.map(row=>{
-      var item=row.item, photo=profileImage(item.photo);
-      var price=Number(item.price).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
-      return '<button type="button" class="sheet-go sn-public-offer" data-act="open-public-offer" data-id="'+escHtml(row.id)+'">'+
-        (photo?'<img src="'+escHtml(photo)+'" alt="" loading="lazy">':'<span aria-hidden="true">🛍</span>')+
-        '<span><strong>'+escHtml(item.name)+' · '+escHtml(price)+' AV€</strong><small>'+escHtml(row.vendor_name)+'</small>'+
-        (item.description?'<span>'+escHtml(item.description)+'</span>':'')+'</span></button>';
-    }).join("") || '<p class="note">'+(publicOfferLoaded?"No offers published yet.":"Loading the latest offers…")+'</p>');
-  }
-
   var fleetPinAccount="", fleetPinPreferences={}, fleetMapMarkers=new Map(), fleetFetchBusy=false;
   var fleetRefreshQueued=0, fleetAvailability="loading";
   function clearFleetMap() {
@@ -10372,7 +10659,7 @@
       west:east-west>=360?-180:wrap(west),east:east-west>=360?180:wrap(east)};
   }
   function paintFleetVisibility() {
-    var origin=radarExpanded && cityOn ? radarOrigin() : null;
+    var origin=radarScanActive() ? radarOrigin() : null;
     for (var {pin,map:activeMap,row} of fleetMapMarkers.values()) {
       var localDriver=origin && row.team!=="client";
       var visible=radarTeamVisible(row.team) && (!localDriver ||
@@ -10399,7 +10686,7 @@
     if (!me || (!activeMap && !force && !fleetPinPreferences.share_guest)) return;
     if (fleetFetchBusy) {fleetRefreshQueued=Math.max(fleetRefreshQueued,force?2:1);return;}
     fleetFetchBusy=true;
-    var scan=radarExpanded && cityOn ? radarOrigin() : null;
+    var scan=radarScanActive() ? radarOrigin() : null;
     var session=radarSession, range=radarRange;
     try {
       var guest=fleetPinPreferences.share_guest && offersArmed() && !window.SNAuth?.activeRoles().driver;
@@ -10498,10 +10785,9 @@
       showVendor:visitWorkspaceVendor, showOrder:row=>openTrackedOrder(row.id,row),
       updateVendor:row=>visitWorkspaceVendor({...row,streetAddress:row.street})
     });
-    $("sn-radar").onclick=toggleRadar;
+    $("sn-radar").onclick=()=>toggleRadar();
     setInterval(function () {if (!document.hidden) syncRadarHud();},1000);
     setInterval(refreshFleetMap,7000);
-    setInterval(refreshPublicOffers,20000);
     setInterval(refreshDispatch,2000);
     loadLand();
     loadBorders();
@@ -10532,8 +10818,7 @@
     }
     scheduleLayoutCheck();
     rebuildGlobePins();
-    bindInstall();
-    refreshPublicOffers();
+    bindAutomaticUpdates();
     loadTxns();
     pullTxnsRemote();
     paintMoney();
@@ -10547,7 +10832,7 @@
     finishPayPalReturn();
     refreshStartupShell();
     findClaimMatches(false);
-    window.__SN_4503 = true;
+    window.__SN_4504 = true;
     window.SN = {
       talk: talk, say: say, cam: cam,
       getMap: function () { return map; },
