@@ -4,13 +4,13 @@
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no"/>
 <title>Astranov SpaceNet</title>
-<meta name="astranov-build" content="4503"/>
+<meta name="astranov-build" content="4504"/>
 <meta name="theme-color" content="#02040a"/>
 <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate"/>
 <link rel="manifest" href="/manifest.webmanifest"/>
 <link rel="apple-touch-icon" href="/apple-touch-icon.png"/>
 <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png"/>
-<link rel="stylesheet" href="/js/vendor/leaflet.css?v=4503"/>
+<link rel="stylesheet" href="/js/vendor/leaflet.css?v=4504"/>
 <style>
 :root{
   --bg:#02040a; --fg:#e8fbff; --muted:#8ec8d8; --accent:#4df0ff;
@@ -190,22 +190,38 @@ body.delivery-flash::after{content:"";position:fixed;inset:0;z-index:85;pointer-
 .radar-face{position:relative;overflow:hidden;border:1px solid #387382;border-radius:50%;background:#061626;box-shadow:inset 0 0 12px #4df0ff27}
 #sn-radar{flex:1 1 0;min-width:var(--ctrl);height:var(--ctrl);padding:0;border-radius:10px}
 #sn-radar[aria-expanded="true"]{border-color:#88eeff;box-shadow:0 0 12px #4df0ff55}
-#radar-display{width:92px;height:92px}
-.radar-scan{display:grid;grid-template-columns:auto minmax(0,1fr);gap:12px;align-items:center}
 #radar-section{padding:8px 12px calc(14px + var(--safe-b));max-width:680px;margin:auto}
 #radar-section header{align-items:center;margin-bottom:8px}
 .radar-controls{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:end}
 .radar-controls label{display:grid;gap:2px;font-size:12px;color:#b4deee}
 .radar-controls select{max-width:100%;min-height:36px;padding:4px 6px;color:#e8fbff;background:#092338;border:1px solid #477283;border-radius:7px}
 #radar-center{margin:0;min-height:36px}
-.radar-targets{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:4px 8px;margin:8px 0}
-.radar-targets button{display:flex;gap:7px;align-items:center;justify-content:flex-start;text-align:left;margin:0;min-height:42px}
-.radar-targets button small{color:#a5cadd}
+#sn-fleet-earnings-chart:empty{display:none}
+#radar-section [hidden],#radar-return[hidden]{display:none}
+#radar-section>header{position:sticky;top:0;z-index:1;background:#081825}
+.radar-buttons{display:flex;flex-wrap:wrap;gap:4px;margin:6px 0}
+#radar-section .sheet-go{margin:0;min-height:36px;padding:5px 9px}
+.radar-buttons button[aria-pressed=true],.radar-buttons button[aria-expanded=true]{background:#143f65;border-color:#76cfff;color:#fff}
+#radar-task-counts .radar-pending b,.radar-map-pin .radar-pending{display:inline-block;box-shadow:0 0 8px #52acff;animation:radar-pending 1.8s ease-in-out infinite}
+@keyframes radar-pending{50%{transform:translateY(-2px);box-shadow:0 0 13px #86d4ff}}
+@media(prefers-reduced-motion:reduce){#radar-task-counts .radar-pending b,.radar-map-pin .radar-pending{display:inline-block;animation:none}}
+#radar-task-filters input,#radar-city-form input{box-sizing:border-box;width:min(36vw,190px);min-height:36px;padding:4px 6px;color:#e8fbff;background:#092338;border:1px solid #477283;border-radius:7px}
+#radar-city-form{display:flex;align-items:end;gap:6px;margin-bottom:4px}
+#radar-task-rows,.radar-pin-results{display:grid;gap:4px;max-height:clamp(96px,24dvh,230px);overflow:auto;overscroll-behavior:contain}
+#radar-task-rows button,.radar-pin-results button{display:block;width:100%;text-align:left}
+#radar-task-rows small{display:block;color:#a5cadd}
+#radar-results{border-top:1px solid #315467;padding-top:6px}
+#radar-task-more,#radar-return{align-self:flex-start;margin:5px 10px}
+#radar-record{padding:7px 0}
+#radar-record p{margin:4px 0}
+.radar-options{border-top:1px solid #315467;padding:6px 0}
+.radar-options summary{cursor:pointer;color:#c7f5ff;font-weight:700}
+.radar-map-pin{background:#08233c;border:1px solid #77caff;border-radius:11px;color:#eefaff;text-align:center;line-height:24px;white-space:nowrap;box-shadow:0 0 7px #3a97ee}
+.radar-map-pin .radar-badge{position:absolute;left:8px;bottom:22px;border-radius:9px;padding:0 4px;background:#0a2b50;border:1px solid #77caff;font:700 11px/15px system-ui}
+.radar-badge b{border-radius:4px}
+.radar-map-pin.radar-other{border-color:#ff7b83}
 .radar-dot{flex:none;width:7px;height:7px;border-radius:50%;background:#6bb8ff;box-shadow:0 0 7px #3c9eff}
 .radar-dot.red{background:#ff7b83;box-shadow:0 0 7px #ff5d68}
-.radar-offers{border-top:1px solid #315467;padding-top:8px}
-.radar-offers summary{padding:4px 0;cursor:pointer;color:#c7f5ff;font-weight:700}
-#radar-task-more[hidden],#sn-fleet-earnings-chart:empty{display:none}
 #sn-fleet-earnings-chart svg{width:100%;height:auto;max-height:144px;display:block}
 .pos-lines{display:grid;gap:8px}.pos-lines fieldset{display:flex;flex-wrap:wrap;gap:8px}.pos-lines label{flex:1;min-width:100px}
 #sn-pos-form label[hidden]{display:none}
@@ -238,7 +254,6 @@ body.delivery-flash::after{content:"";position:fixed;inset:0;z-index:85;pointer-
 #sn-radar-status{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden;white-space:nowrap}
 .radar-blips{position:absolute;inset:0;border-radius:50%;overflow:hidden;z-index:1}
 .radar-blips i{position:absolute;width:4px;height:4px;margin:-2px;opacity:.9}
-#radar-display .radar-blips i{width:6px;height:6px;margin:-3px}
 @keyframes sn-sweep{to{transform:rotate(360deg)}}
 @keyframes sn-wide-sweep{to{--sn-radar-angle:360deg}}
 @media (prefers-reduced-motion:reduce){.radar-sweep,#sn-radar .radar-sweep{animation:none}}
@@ -509,9 +524,6 @@ textarea.field,#sn-support-matter{min-height:88px}
 .sn-rail[hidden],.sn-rail.rail-no-room{display:none}
 .sn-rail output{font:750 10px system-ui}
 .sn-rail input{writing-mode:vertical-lr;direction:rtl;width:20px;flex:1;min-height:28px;accent-color:#58e7ff;touch-action:none}
-#sn-install-entry{flex:none;align-items:center;gap:5px;margin:0 10px;display:flex}
-#sn-install-entry[hidden],#drawer:not(.open) #sn-install-entry,#drawer:has(#sheet:not(:empty),#sn-sheet.on,#sn-support-sheet.on,#sn-map-call:not([hidden]),#sn-delivery-attention:not([hidden]),#sn-order-guidance:not([hidden]),#sn-system-notice:not([hidden]),#active-offer-section:not([hidden]),#radar-section:not([hidden])) #sn-install-entry{display:none}
-#sn-install-entry .home-update-button{width:auto;min-height:36px;white-space:nowrap;padding:5px 10px;font-size:12px}
 .fleet-map-pin{box-sizing:border-box;width:24px;height:24px;border-radius:50%;display:grid!important;place-items:center;background:#081b2d;color:#fff;border:2px solid #51aaff;box-shadow:0 0 9px #388dff;font-size:13px;line-height:1;overflow:hidden}
 .fleet-map-pin.fleet-partner,.fleet-map-pin.fleet-guest{border-color:#ff5d68;box-shadow:0 0 8px #ff4d63}
 .fleet-map-pin.fleet-client{border-color:#72e7a7;box-shadow:0 0 7px #56ad86}
@@ -522,9 +534,6 @@ textarea.field,#sn-support-matter{min-height:88px}
 .device-mesh path.connected{stroke:#66e7ff;stroke-width:2;stroke-dasharray:none}
 .device-mesh button{position:absolute;left:var(--node-x);top:var(--node-y);transform:translate(-50%,-50%);max-width:min(100px,24%);font-size:11px;white-space:normal;overflow-wrap:anywhere}
 .device-list{display:flex;gap:8px;flex-wrap:wrap}
-.sn-public-offer{display:grid;grid-template-columns:54px 1fr;gap:10px;align-items:center;margin-bottom:7px;width:100%;text-align:left}
-.sn-public-offer span,.sn-public-offer strong{display:block}
-.sn-public-offer img{width:54px;height:54px;object-fit:cover;border-radius:8px}
 #sn-news{position:fixed;inset:0;z-index:41;pointer-events:none}
 #sn-news[hidden],#sn-news [hidden]{display:none}
 .news-line{
@@ -719,10 +728,7 @@ textarea.field,#sn-support-matter{min-height:88px}
   <aside id="sn-order-guidance" hidden><span role="status" id="sn-order-status"></span></aside>
   <button type="button" id="sn-system-notice" data-act="system-status" aria-controls="sheet" hidden></button>
   <aside id="sn-map-call" hidden aria-label="SpaceNet call"><p role="status"></p><video hidden autoplay playsinline></video><audio autoplay></audio><div class="map-call-actions"></div></aside>
-  <aside id="sn-install-entry" hidden aria-label="Install SpaceNet">
-    <button type="button" class="home-update-button" data-act="home-install">Install SpaceNet · AV€</button>
-    <button type="button" class="sheet-x" data-act="install-dismiss" aria-label="Dismiss install">×</button>
-  </aside>
+  <button type="button" class="sheet-go" id="radar-return" hidden>Back to Radar</button>
   <span id="sn-ai-live" class="sr-only" role="status"></span>
   <section id="sn-news-player" aria-labelledby="sn-news-title" hidden>
     <header><b id="sn-news-title"></b><button id="sn-news-close" class="sheet-x" type="button" aria-label="Close news preview">×</button></header>
@@ -750,48 +756,50 @@ textarea.field,#sn-support-matter{min-height:88px}
 </section>
 <section id="radar-section" aria-labelledby="radar-title" hidden>
   <header><b id="radar-title">Task Manager</b><button class="sheet-x" type="button" id="radar-close" aria-label="Close radar">×</button></header>
-  <section id="radar-current" class="profile-section" aria-label="Open tasks">
-    <h3>Needs attention now</h3>
-    <p id="radar-task-status" class="note" role="status"></p><div id="radar-task-attention"></div>
-  </section>
-  <form id="radar-task-filters" class="radar-controls">
-    <label>Task type<select name="kind" aria-label="Task type"><option value="">All tasks</option><option value="delivery">Deliveries</option><option value="order">Orders</option><option value="booking">Bookings</option><option value="space_booking">Map-space bookings</option><option value="sale">Counter sales</option></select></label>
-    <label>Status<select name="state" aria-label="Task status"><option value="">All statuses</option><option value="pending">Pending</option><option value="ongoing">Ongoing</option><option value="completed">Completed</option><option value="cancelled">Cancelled</option><option value="open">Open tasks</option></select></label>
-    <label>Location<select name="city" aria-label="Task location"><option value="">All locations</option><option value="@view">Visible map area</option></select></label>
-    <button type="submit" class="sheet-go">Refresh statistics</button>
-  </form>
-  <div id="radar-task-counts" class="profile-section"></div>
-  <details class="radar-offers" id="radar-task-history"><summary>Task history</summary><div id="radar-task-rows"></div>
-    <button class="sheet-go" id="radar-task-more" type="button" hidden>Show more tasks</button>
-  </details>
-  <section class="profile-section"><h3>Driver statistics</h3><div id="radar-driver-counts"></div></section>
-  <button class="sheet-go" type="button" data-act="area-news">Area news and statistics</button>
-  <div id="radar-driver-settings"></div>
-  <h3>Nearby drivers</h3>
-  <div class="radar-scan">
-    <div id="radar-display" class="radar-face" aria-hidden="true"><span class="radar-sweep"></span><span id="radar-drawer-blips" class="radar-blips"></span></div>
-    <div>
-      <div class="radar-controls">
-        <label>Driver visibility
-          <select id="radar-team">
-            <option value="all">All drivers</option><option value="native">My team · Blue</option><option value="red">Other teams · Red</option>
-            <option value="partner">Partners only</option><option value="guest">Guests only</option><option value="off">Hide all drivers</option>
-          </select>
-        </label>
-        <label>Scan radius
-          <select id="radar-range"><option value="0.8">800 m</option><option value="2">2 km</option><option value="5">5 km</option></select>
-        </label>
-        <button id="radar-center" class="sheet-go" type="button">Center on me</button>
-      </div>
-      <p id="radar-heading" class="note"></p>
-    </div>
+  <div id="radar-scopes" class="radar-buttons" role="group" aria-label="Map scope">
+    <button class="sheet-go" type="button" data-scope="global">Global</button>
+    <button class="sheet-go" type="button" data-scope="international">International</button>
+    <button class="sheet-go" type="button" data-scope="national">National</button>
+    <button class="sheet-go" type="button" data-scope="city">Cities</button>
   </div>
-  <p id="radar-scan-status" class="note" role="status"></p>
-  <div id="radar-targets" class="radar-targets"></div>
-  <details class="radar-offers">
-    <summary>Latest offers <span id="radar-offer-count"></span></summary>
-    <div id="sn-public-offer-list"></div>
+  <div class="radar-controls" id="radar-geography">
+    <label id="radar-country-label" hidden>Country<select id="radar-country"></select></label>
+    <form id="radar-city-form" hidden>
+      <label>City<input name="city" type="search" maxlength="80" placeholder="City, country" required></label>
+      <button class="sheet-go" type="submit">Find city</button>
+    </form>
+  </div>
+  <div id="radar-groups" class="radar-buttons" role="group" aria-label="Task Manager sections">
+    <button class="sheet-go" type="button" data-section="tasks">Tasks</button>
+    <button class="sheet-go" type="button" data-section="drivers">Drivers</button>
+    <button class="sheet-go" type="button" data-section="vendors">Vendors</button>
+  </div>
+  <div id="radar-task-counts" class="radar-buttons" role="group" aria-label="Lifetime task counts"></div>
+  <form id="radar-task-filters" class="radar-controls">
+    <label><span id="radar-kind-label">Task type</span><select name="kind"></select></label>
+    <label>Sort<select name="sort"><option value="newest">Newest first</option><option value="oldest">Oldest first</option><option value="name">Name A–Z</option></select></label>
+    <label>Search<input name="query" type="search" maxlength="100" placeholder="Name or place"></label>
+    <button class="sheet-go" type="submit">Apply</button>
+  </form>
+  <p id="radar-task-status" class="note" role="status"></p>
+  <div id="radar-results" hidden>
+    <section id="radar-record" aria-label="Selected record" hidden></section>
+    <div id="radar-task-rows" tabindex="0" role="region" aria-label="Radar results"></div>
+    <button class="sheet-go" id="radar-task-more" type="button" hidden>Show more</button>
+  </div>
+  <details id="radar-driver-scan" class="radar-options" hidden>
+    <summary>Nearby driver scan</summary>
+    <div class="radar-controls">
+      <label>Team on map<select id="radar-team">
+        <option value="all">All drivers</option><option value="native">My team · Blue</option><option value="red">Other teams · Red</option>
+        <option value="partner">Partners only</option><option value="guest">Guests only</option><option value="off">Hide all drivers</option>
+      </select></label>
+      <label>Scan radius<select id="radar-range"><option value="0.8">800 m</option><option value="2">2 km</option><option value="5">5 km</option></select></label>
+      <button id="radar-center" class="sheet-go" type="button">Center on me</button>
+    </div>
+    <p id="radar-scan-status" class="note" role="status"></p>
   </details>
+  <div id="radar-driver-settings" hidden></div>
 </section></div>
   <div id="sn-drawer-cart" hidden></div>
   <div id="sn-drawer-context"></div>
@@ -802,12 +810,12 @@ textarea.field,#sn-support-matter{min-height:88px}
 <div id="toast" role="status"></div>
 <div id="line" role="status"></div>
 
-<script src="/js/vendor/leaflet.js?v=4503"></script>
-<script src="/js/spacenet/partners/types.js?v=4503"></script>
-<script src="/js/spacenet/partners/client.js?v=4503"></script>
-<script src="/js/runtime/assistant.js?v=4503"></script>
-<script src="/js/runtime/map-spaces.js?v=4503"></script>
-<script src="/js/spacenet/app.js?v=4503"></script>
-<script src="/js/spacenet/auth.js?v=4503"></script>
+<script src="/js/vendor/leaflet.js?v=4504"></script>
+<script src="/js/spacenet/partners/types.js?v=4504"></script>
+<script src="/js/spacenet/partners/client.js?v=4504"></script>
+<script src="/js/runtime/assistant.js?v=4504"></script>
+<script src="/js/runtime/map-spaces.js?v=4504"></script>
+<script src="/js/spacenet/app.js?v=4504"></script>
+<script src="/js/spacenet/auth.js?v=4504"></script>
 </body>
 </html>
