@@ -8,8 +8,8 @@
       "headers": [
         {"key": "Cache-Control", "value": "no-store, no-cache, must-revalidate"},
         {"key": "Pragma", "value": "no-cache"},
-        {"key": "X-Astranov-Build", "value": "4500"},
-        {"key": "X-Astranov-Ship", "value": "4500-task-manager"}
+        {"key": "X-Astranov-Build", "value": "4501"},
+        {"key": "X-Astranov-Ship", "value": "4501-storefronts"}
       ]
     },
     {
@@ -17,8 +17,8 @@
       "headers": [
         {"key": "Cache-Control", "value": "no-store, no-cache, must-revalidate"},
         {"key": "Pragma", "value": "no-cache"},
-        {"key": "X-Astranov-Build", "value": "4500"},
-        {"key": "X-Astranov-Ship", "value": "4500-task-manager"}
+        {"key": "X-Astranov-Build", "value": "4501"},
+        {"key": "X-Astranov-Ship", "value": "4501-storefronts"}
       ]
     },
     {

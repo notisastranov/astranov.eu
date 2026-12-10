@@ -1,17 +1,17 @@
-/* SpaceNet SW 4500 — one entity. Tree lock. */
-var CACHE = "sn-shell-4500";
-var VER = "4500";
+/* SpaceNet SW 4501 — one entity. Tree lock. */
+var CACHE = "sn-shell-4501";
+var VER = "4501";
 var SHELL = [
   "/",
   "/index.html",
   "/manifest.webmanifest",
   "/icon-512.png",
   "/icon-512-maskable.png",
-  "/js/spacenet/app.js?v=4500",
-  "/js/spacenet/land.pack?v=4500",
-  "/js/spacenet/assets/borders.pack?v=4500",
-  "/js/spacenet/assets/news-regions.json?v=4500",
-  "/js/spacenet/assets/country-outlines.json?v=4500",
+  "/js/spacenet/app.js?v=4501",
+  "/js/spacenet/land.pack?v=4501",
+  "/js/spacenet/assets/borders.pack?v=4501",
+  "/js/spacenet/assets/news-regions.json?v=4501",
+  "/js/spacenet/assets/country-outlines.json?v=4501",
   "/js/spacenet/assets/fanes-illustration.webp",
   "/js/spacenet/assets/products/pizza.webp",
   "/js/spacenet/assets/products/coffee.webp",
@@ -19,11 +19,11 @@ var SHELL = [
   "/js/spacenet/assets/vendors/pizzeria.webp",
   "/js/spacenet/assets/vendors/cafe.webp",
   "/js/spacenet/assets/vendors/taproom.webp",
-  "/js/spacenet/auth.js?v=4500",
-  "/js/spacenet/partners/types.js?v=4500",
-  "/js/spacenet/partners/client.js?v=4500",
-  "/js/vendor/leaflet.js?v=4500",
-  "/js/vendor/leaflet.css?v=4500",
+  "/js/spacenet/auth.js?v=4501",
+  "/js/spacenet/partners/types.js?v=4501",
+  "/js/spacenet/partners/client.js?v=4501",
+  "/js/vendor/leaflet.js?v=4501",
+  "/js/vendor/leaflet.css?v=4501",
   "/icon-192.png"
 ];
 function allowedScript(path) {
@@ -67,7 +67,7 @@ self.addEventListener("fetch", function (e) {
   if (url.origin !== location.origin) return;
   if (e.request.headers.has("Authorization") || e.request.cache === "no-store" || url.pathname === "/api/version") return;
   if (isOverlay(url.pathname)) {
-    e.respondWith(new Response("/* TREE LOCK 4500: overlay blocked */", { headers: { "Content-Type": "application/javascript" }, status: 200 }));
+    e.respondWith(new Response("/* TREE LOCK 4501: overlay blocked */", { headers: { "Content-Type": "application/javascript" }, status: 200 }));
     return;
   }
   if (e.request.mode === "navigate" || url.pathname === "/" || url.pathname === "/index.html") {

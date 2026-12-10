@@ -9,6 +9,7 @@ const handlers = {
   "market-news": require("../lib/http/market-news"),
   "test-checkout": require("../lib/http/test-checkout"),
   "resource-fleet": require("../lib/http/resource-fleet"),
+  "commerce": require("../lib/http/commerce"),
   "place": require("../lib/http/place"),
   "public-config": require("../lib/http/public-config"),
   "queue": require("../lib/http/queue"),

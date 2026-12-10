@@ -1,5 +1,5 @@
 /*
- * SpaceNet 4500
+ * SpaceNet 4501
  *
  * Astranov Script is the project's name for this stack:
  * - JavaScript for the SpaceNet browser app and Node.js API handlers.
@@ -11,7 +11,7 @@
  */
 (function () {
   "use strict";
-  var VER = "4500";
+  var VER = "4501";
   var INTRO_MS = 13000;
   var LAND = [], BORDERS = [];
   function unpackLines(pack) {
@@ -190,12 +190,6 @@
     sayHold = Date.now();
     try { if (typeof paintDrawerContent === "function") paintDrawerContent(); } catch (e) {}
   }
-  function ownerMail() {
-    try {
-      var u = window.SNAuth && SNAuth.user && SNAuth.user();
-      return !!(u && String(u.email || "").toLowerCase() === "notisastranov@gmail.com");
-    } catch (e) { return false; }
-  }
   function avcGet() {
     try {
       var n = Number(localStorage.getItem("sn:avc"));
@@ -347,12 +341,6 @@
     } catch (e) {
       openSheet("PayPal confirmation", '<p class="note">Confirmation is pending. Reload to retry this payment.</p>');
     } finally { paypalReturnPending = false; }
-  }
-  function poolGet() {
-    try {
-      var n = Number(localStorage.getItem("sn:pool"));
-      return isFinite(n) ? n : 0;
-    } catch (e) { return 0; }
   }
   function paintMoney() {
     var btn = $("sn-money");
@@ -2692,7 +2680,7 @@
       (actor.self ? '' :
        '<nav class="profile-arrows"><button data-act="scroll-profile" data-id="vendor-menu" aria-label="Up to menu">↑ Menu</button>' +
         (stats ? '<button data-act="scroll-profile" data-id="vendor-pending">↓ Orders</button>' : '') +
-        '</nav><section class="profile-section" id="vendor-menu"><h3>Menu</h3>' +
+        '</nav><section class="profile-section" id="vendor-menu"><h3>' + escHtml(isVendor ? storefrontTemplates[storefrontType(actor)][1] : "Menu") + '</h3>' +
         (stats && actor.discovered ? '<button class="sheet-go" data-act="review-listing">Review listing submissions</button>' : '') +
         ((stats?.can_manage_menu || actor.canEdit && actor.editorAccount===checkoutAccount()) ? '<button type="button" class="sheet-go" data-act="import-test-menu">Import menu</button>' : '') +
         profile.menu + '</section>' + (stats ? pendingMarkup(actor) : '') +
@@ -2780,17 +2768,10 @@
     var global = globalViewActive();
     $("q").placeholder = global ? "Search the globe" : "Search crawlers and commands";
     $("q").setAttribute("aria-label",$("q").placeholder);
-    var inBtn = $("sn-view"), outBtn = $("sn-view-out");
     var level = $("sn-level");
     if (level) {
       level.hidden = tierI !== 3 || !!pendingOffer;
       if (!municipalityPoint || regionLevel!=="National") level.textContent = regionLevel==="National" ? chosenNation[0]+" · choose a city" : regionLevel || "National";
-    }
-    if (inBtn) inBtn.textContent = "Zoom in · " + (regionLevel==="International"?"National":regionLevel==="National"?"City":cityOn ? "Streets" : tierI===2?"International":TIERS[tierI + 1].name);
-    if (outBtn) {
-      outBtn.disabled = tierI === 0;
-      var previous = regionLevel === "National" ? "International" : TIERS[tierI - 1]?.name;
-      outBtn.textContent = previous ? "Zoom out · " + previous : "Zoom out";
     }
     paintGpsDrawer();
     queueTaskAreaRefresh();
@@ -4068,6 +4049,7 @@
       cart = draft?.vendor?.id===s.id && Date.now()-draft.updated<=86400000 ? draft.cart : { items: {}, comment: "" };
     }
     vendor = s;
+    loadStorefront(s);
     if (s.test || s.quickCheckout || s.externalOrdering) { renderVendorShop(); return; }
     if (map && isFinite(s.lat)) map.setView([s.lat, s.lng], 17);
     renderVendorShop();
@@ -4109,6 +4091,7 @@
     return '<button type="button" class="sheet-go" data-act="remove-test-pin" data-id="' + escHtml(pin.id) + '">Remove pin</button>';
   }
   function itemAvailable(item) {
+    if (item?.sample && vendor?.storefront) return false;
     if (!item || item.stock === "out" || item.quantity === 0 || (item.price <= 0 && !vendor?.externalOrdering) || item.expires && Date.now()>=item.expires) return false;
     if (item.days && !item.days.includes(new Date().getDay())) return false;
     if (!item.from || !item.until || item.from === item.until) return true;
@@ -4472,7 +4455,9 @@
   function resumeCheckout() {
     if (!vendor) return;
     saveCheckoutDraft();
-    if (vendor.externalOrdering) openVendorOrderRequest();
+    if (vendor.storefront?.fulfillment==="pickup") openStorefrontPickup(vendor);
+    else if (vendor.storefront) openOrderScreen();
+    else if (vendor.externalOrdering && !vendor.storefront) openVendorOrderRequest();
     else if (usesTestCheckout(vendor)) openTestCheckout();
     else openOrderScreen();
   }
@@ -4765,6 +4750,281 @@
       '<span aria-label="Quantity">' + qty + '</span>' +
       '<button type="button" class="sheet-go" aria-label="Add ' + escHtml(item.name) + ' to cart" data-act="qty-plus" data-i="' + item.i + '"' + (available && qty < Math.min(99, item.quantity) ? "" : " disabled") + '>+</button></div>';
   }
+  var storefrontTemplates={
+    hotel:["Hotel","Rooms and stays"],rental:["Car rental","Vehicles and rentals"],
+    grocery:["Supermarket","Groceries"],food:["Fast food and restaurants","Food menu"],
+    retail:["Retail store","Products"],services:["Service business","Services"]
+  };
+  function storefrontType(shop) {
+    if (Object.hasOwn(storefrontTemplates,shop?.storefront?.template)) return shop.storefront.template;
+    var tags=shop?.tags || {};
+    var text=[shop?.category,shop?.kind,shop?.name,tags.tourism,tags.amenity,tags.shop].filter(Boolean).join(" ");
+    if (/car[_ -]?rental|rent.?a.?car|vehicle rental|ενοικιάσεις αυτοκινήτων/i.test(text)) return "rental";
+    if (/hotel|hostel|resort|guest.house|apartment|ξενοδοχ/i.test(text)) return "hotel";
+    if (/super.?market|grocery|convenience|minimarket|παντοπωλ/i.test(text)) return "grocery";
+    if (/restaurant|fast.food|cafe|café|bar|pizza|souvlaki|taverna|bakery|εστιατ|ταβέρν/i.test(text)) return "food";
+    if (/service|repair|consult|plumb|clinic|staffing|support|υπηρεσ/i.test(text)) return "services";
+    return "retail";
+  }
+  function canManageStorefront(shop) {
+    return !!shop.storefrontManage && shop.storefrontAccount===checkoutAccount();
+  }
+  async function loadStorefront(shop) {
+    if (shop.test || shop.quickCheckout) return;
+    var account=checkoutAccount();
+    var result=await commerceRequest("get",{vendor:shop.id});
+    if (vendor!==shop || account!==checkoutAccount() || !result?.ok) return;
+    shop.storefront=result.settings;
+    shop.storefrontManage=result.can_manage;
+    shop.storefrontAccount=account;
+    if (drawerProfile?.actor===shop) renderVendorShop();
+  }
+  function storefrontMarkup(shop) {
+    if (shop.test || shop.quickCheckout || shop.externalOrdering && !shop.storefront) return "";
+    var kind=storefrontType(shop), active=shop.storefront, manage=canManageStorefront(shop);
+    var booking=kind==="hotel" || kind==="rental";
+    var accent=/^#[\da-f]{6}$/i.test(active?.accent || "") ? active.accent : "#4df0ff";
+    return '<div class="vendor-storefront vendor-menu-controls" style="--storefront-accent:'+accent+'"><div><strong>'+
+      escHtml(active?.title || storefrontTemplates[kind][0])+'</strong>'+(active && !booking?'<p class="note">'+
+      ({both:"Delivery and store pickup",delivery:"Delivery",pickup:"Store pickup"}[active.fulfillment] || "")+'</p>':"")+'</div>'+
+      (active && booking?'<button class="sheet-go primary" data-act="storefront-book">'+(kind==="hotel"?"Book a stay":"Reserve a vehicle")+'</button>'+
+        '<button class="sheet-go" data-act="storefront-bookings">'+(manage?"Manage bookings":"My bookings")+'</button>':"")+
+      (manage?'<button class="sheet-go" data-act="storefront-settings">Customize storefront</button>'+
+        (active?'<button class="sheet-go" data-act="storefront-pos">Cash register</button>':""):"")+'</div>';
+  }
+  function storefrontError(code) {
+    return {
+      sold_out:"Those dates exceed the available capacity. Choose different dates or fewer units.",
+      invalid_dates_or_capacity:"Check the dates, minimum duration, and available units.",
+      booking_changed:"This booking has changed. Reopen the booking list.",
+      invoice_details_required:"Add your issuer name and tax ID in storefront settings and fill in the buyer details.",
+      reference_in_use:"This receipt or payment reference is already recorded. Check the sales history.",
+      access_denied:"This action requires permission on the listing.",
+      invalid_request:"Check the information and try again."
+    }[code] || "SpaceNet could not confirm the action. Try again or check the history.";
+  }
+  function openStorefrontSettings(shop) {
+    if (!canManageStorefront(shop)) return;
+    var settings=shop.storefront || {}, kind=storefrontType(shop);
+    showDrawerPlacement("Customize "+shop.name,
+      '<form class="test-form" id="sn-storefront-settings">'+
+      '<label>Template<select class="field" name="template">'+Object.entries(storefrontTemplates).map(([key,[label]])=>
+        '<option value="'+key+'"'+(key===kind?" selected":"")+'>'+label+'</option>').join("")+'</select></label>'+
+      '<label>Storefront heading<input class="field" name="title" maxlength="80" value="'+escHtml(settings.title || "")+'"></label>'+
+      '<label>Storefront accent<input type="color" name="accent" value="'+escHtml(settings.accent || "#4df0ff")+'"></label>'+
+      '<label>Order fulfillment<select class="field" name="fulfillment">'+Object.entries({both:"Delivery and pickup",delivery:"Delivery",pickup:"Pickup"}).map(([key,label])=>
+        '<option value="'+key+'"'+((settings.fulfillment || "both")===key?" selected":"")+'>'+label+'</option>').join("")+'</select></label>'+
+      '<fieldset><legend>Booking rules</legend><label>Rooms or vehicles available per day<input class="field" name="capacity" type="number" min="1" max="200" value="'+
+      escHtml(settings.capacity || 1)+'" required></label><label>Minimum nights or days<input class="field" name="min_days" type="number" min="1" max="30" value="'+
+      escHtml(settings.min_days || 1)+'" required></label><label><input type="checkbox" name="instant"'+(settings.instant?" checked":"")+'> Confirm available bookings automatically</label></fieldset>'+
+      '<fieldset><legend>Invoice draft issuer</legend><label>Legal name<input class="field" name="issuer_name" maxlength="120" value="'+escHtml(settings.issuer_name || "")+'"></label>'+
+      '<label>Tax ID<input class="field" name="issuer_tax" maxlength="32" value="'+escHtml(settings.issuer_tax || "")+'"></label></fieldset>'+
+      '<button class="sheet-go primary">Save storefront</button><button type="button" class="sheet-go" data-act="storefront-back">Back to storefront</button><p class="note" role="status"></p></form>',true);
+    var form=$("sn-storefront-settings");
+    form.onsubmit=async function(event){
+      event.preventDefault();
+      var status=form.querySelector("[role=status]"), button=event.submitter;
+      button.disabled=true;status.textContent="Saving…";
+      var value=Object.fromEntries(new FormData(form));
+      var result=await commerceRequest("save",{...value,vendor:shop.id,instant:form.elements.instant.checked});
+      if (!form.isConnected) return;
+      button.disabled=false;
+      if (!result?.ok) {status.textContent=storefrontError(result?.error);return;}
+      shop.storefront=result.settings;
+      openVendor(shop);
+    };
+  }
+  function storefrontSubmissionId(kind, shop, signature) {
+    var account=checkoutAccount(), key="sn:submit:"+kind+":"+account+":"+shop.id;
+    return crypto.subtle.digest("SHA-256",new TextEncoder().encode(signature)).then(buffer=>{
+      var hash=Array.from(new Uint8Array(buffer),byte=>byte.toString(16).padStart(2,"0")).join("");
+      var previous;
+      try {previous=JSON.parse(sessionStorage.getItem(key));} catch {}
+      var id=previous?.hash===hash?previous.id:crypto.randomUUID();
+      try {sessionStorage.setItem(key,JSON.stringify({id,hash}));} catch {}
+      return {id,done(){try {sessionStorage.removeItem(key);} catch {}}};
+    });
+  }
+  function openStorefrontBooking(shop) {
+    if (!checkoutAccount()) {window.SNAuth?.open();return;}
+    var rental=storefrontType(shop)==="rental";
+    showDrawerPlacement(rental?"Reserve a vehicle":"Book a stay",
+      '<form class="test-form" id="sn-storefront-booking"><p class="note">'+escHtml(shop.name)+'</p>'+
+      '<div class="test-times"><label>'+(rental?"Pickup date":"Check-in")+'<input class="field" name="arrive" type="date" required></label>'+
+      '<label>'+(rental?"Return date":"Check-out")+'<input class="field" name="depart" type="date" required></label></div>'+
+      '<label>'+(rental?"Vehicles":"Rooms")+'<input class="field" name="units" type="number" min="1" max="'+escHtml(shop.storefront?.capacity || 1)+'" value="1" required></label>'+
+      '<p class="note">Minimum '+escHtml(shop.storefront?.min_days || 1)+' '+(rental?"days":"nights")+
+      ' · '+(shop.storefront?.instant?"Instant confirmation when available.":"Vendor confirmation required.")+' Payment is arranged with the vendor.</p>'+
+      '<button class="sheet-go primary">Reserve</button><p class="note" role="status"></p></form>',true);
+    var form=$("sn-storefront-booking");
+    form.onsubmit=async function(event){
+      event.preventDefault();
+      var fields=Object.fromEntries(new FormData(form)), status=form.querySelector("[role=status]"), button=event.submitter;
+      button.disabled=true;status.textContent="Checking availability…";
+      var request=await storefrontSubmissionId("book",shop,JSON.stringify(fields));
+      var result=await commerceRequest("book",{...fields,id:request.id,vendor:shop.id});
+      if (result?.ok) request.done();
+      if (!form.isConnected) return;
+      button.disabled=false;
+      if (!result?.ok) {status.textContent=storefrontError(result?.error);return;}
+      openStorefrontBookings(shop,result.state==="confirmed"?"Reservation confirmed.":"Request sent for vendor confirmation.");
+    };
+  }
+  async function openStorefrontBookings(shop, message="") {
+    if (!checkoutAccount()) {window.SNAuth?.open();return;}
+    showDrawerPlacement("Bookings · "+shop.name,'<div id="sn-storefront-bookings"><p role="status">'+escHtml(message || "Loading bookings…")+
+      '</p><div></div></div>',true);
+    var root=$("sn-storefront-bookings"), result=await commerceRequest("bookings",{vendor:shop.id});
+    if (!root.isConnected) return;
+    var status=root.firstElementChild, body=status.nextElementSibling;
+    if (!result?.ok) {status.textContent=storefrontError(result?.error);return;}
+    status.textContent=message;
+    var canManage=result.can_manage===true;
+    body.innerHTML=(result.bookings || []).map(row=>'<article class="sn-txn"><b>'+escHtml(row.arrive+" – "+row.depart+" · "+row.units+
+      (row.template==="rental"?" vehicle(s)":" room(s)"))+'</b><span>'+escHtml([row.state,row.customer_name].filter(Boolean).join(" · "))+'</span>'+
+      ((canManage && row.state==="pending")?'<button class="sheet-go" data-booking="'+escHtml(row.id)+'" value="confirmed">Confirm</button>'+
+        '<button class="sheet-go" data-booking="'+escHtml(row.id)+'" value="declined">Decline</button>':"")+
+      (["pending","confirmed"].includes(row.state)?'<button class="sheet-go" data-booking="'+escHtml(row.id)+'" value="cancelled">Cancel reservation</button>':"")+'</article>').join("") ||
+      '<p class="note">No bookings for this listing.</p>';
+    root.onclick=async function(event){
+      var button=event.target.closest("[data-booking]");
+      if (!button) return;
+      button.disabled=true;
+      var result=await commerceRequest("respond",{vendor:shop.id,id:button.dataset.booking,state:button.value});
+      if (!root.isConnected) return;
+      if (result?.ok) openStorefrontBookings(shop,"Booking "+result.state+".");
+      else {button.disabled=false;status.textContent=storefrontError(result?.error);}
+    };
+  }
+  function euroCents(cents) {
+    return new Intl.NumberFormat(undefined,{style:"currency",currency:"EUR"}).format(Number(cents)/100);
+  }
+  function posItemMarkup() {
+    return '<fieldset><legend>Sale item</legend><label>Description<input name="description" class="field" maxlength="100" required></label>'+
+      '<label>Quantity<input name="qty" class="field" type="number" min="1" max="999" value="1" required></label>'+
+      '<label>Unit price incl. VAT (€)<input name="price" class="field" type="number" min=".01" max="99999.99" step=".01" required></label>'+
+      '<label>VAT rate (%)<input name="vat" class="field" type="number" min="0" max="100" step=".01" required></label>'+
+      '<button type="button" class="sheet-go" data-pos-remove>Remove item</button></fieldset>';
+  }
+  function openPosTill(shop) {
+    if (!canManageStorefront(shop)) return;
+    showDrawerPlacement("Cash register · "+shop.name,
+      '<form class="test-form" id="sn-pos-form"><button type="button" class="sheet-go" data-act="storefront-sales">Sales and receipts</button>'+
+      '<div id="sn-pos-lines" class="pos-lines">'+posItemMarkup()+'</div><button type="button" id="sn-pos-add" class="sheet-go">Add item</button>'+
+      '<p id="sn-pos-total" class="note"></p>'+
+      '<label>Payment received by<select class="field" name="tender"><option value="cash">Cash</option><option value="external_card">External card terminal</option></select></label>'+
+      '<label id="sn-pos-cash">Cash received (€)<input name="received" class="field" type="number" min=".01" step=".01" required></label>'+
+      '<label id="sn-pos-terminal" hidden>Confirmed terminal transaction reference<input class="field" name="terminal_ref" minlength="3" maxlength="80" disabled required></label>'+
+      '<details><summary>Invoice draft for a business customer</summary><label>Buyer legal name<input class="field" name="buyer" maxlength="120"></label>'+
+      '<label>Buyer tax ID<input class="field" name="tax" maxlength="32"></label><label>Billing address<input class="field" name="address" maxlength="240"></label></details>'+
+      '<button class="sheet-go primary">Record received payment</button><p class="note" role="status"></p></form>',true);
+    var form=$("sn-pos-form"), lines=$("sn-pos-lines"), status=form.querySelector("[role=status]");
+    function lineItems() {
+      return Array.from(lines.querySelectorAll("fieldset")).map(row=>({
+        name:row.querySelector('[name=description]').value.trim(),qty:Number(row.querySelector('[name=qty]').value),
+        unit_cents:Math.round(Number(row.querySelector('[name=price]').value)*100),tax_bps:Math.round(Number(row.querySelector('[name=vat]').value)*100)
+      }));
+    }
+    function putTotal() {
+      var total=lineItems().reduce((sum,item)=>sum+item.qty*item.unit_cents,0);
+      var cash=form.elements.tender.value==="cash";
+      form.elements.received.min=(total/100).toFixed(2);
+      $("sn-pos-total").textContent="Total "+euroCents(total);
+      $("sn-pos-cash").hidden=!cash;form.elements.received.disabled=!cash;
+      $("sn-pos-terminal").hidden=cash;form.elements.terminal_ref.disabled=cash;
+    }
+    form.oninput=putTotal;
+    $("sn-pos-add").onclick=()=>{if(lines.children.length<40) {lines.insertAdjacentHTML("beforeend",posItemMarkup());putTotal();}};
+    lines.onclick=event=>{var button=event.target.closest("[data-pos-remove]");if(button && lines.children.length>1){button.closest("fieldset").remove();putTotal();}};
+    putTotal();
+    form.onsubmit=async function(event){
+      event.preventDefault();var button=event.submitter;button.disabled=true;status.textContent="Recording sale…";
+      var fields=form.elements, invoice=[fields.buyer,fields.tax,fields.address].some(field=>field.value.trim())
+        ? {name:fields.buyer.value.trim(),tax:fields.tax.value.trim(),address:fields.address.value.trim()} : null;
+      var payload={items:lineItems(),tender:fields.tender.value,received_cents:Math.round(Number(fields.received.value)*100),
+        terminal_ref:fields.terminal_ref.disabled?"":fields.terminal_ref.value.trim(),invoice};
+      var request=await storefrontSubmissionId("sale",shop,JSON.stringify(payload));
+      var result=await commerceRequest("sale",{...payload,id:request.id,vendor:shop.id});
+      if (result?.ok) request.done();
+      if (!form.isConnected) return;
+      button.disabled=false;
+      if (!result?.ok) {status.textContent=storefrontError(result?.error);return;}
+      showPosSale(shop,result.sale);
+    };
+  }
+  function downloadPosDocument(name,sale,invoice) {
+    var doc=sale.invoice_details, title=invoice?"Invoice draft":"Counter sale record";
+    if (invoice && !doc) return;
+    var lines=sale.items.map(item=>'<tr><td>'+escHtml(item.name)+'</td><td>'+item.qty+'</td><td>'+euroCents(item.unit_cents)+'</td><td>'+
+      (item.tax_bps/100)+'%</td><td>'+euroCents(item.qty*item.unit_cents)+'</td></tr>').join("");
+    saveTransactionFile((invoice?"invoice-draft-":"counter-receipt-")+sale.id+".html",
+      '<!doctype html><meta charset="utf-8"><title>'+title+'</title><style>body{font:15px system-ui;margin:32px}th,td{text-align:left;padding:8px}table{border-collapse:collapse;min-width:60%}tr{border-bottom:1px solid #bbb}</style>'+
+      '<h1>'+title+'</h1><p>'+escHtml(name)+' · '+escHtml(sale.receipt_number)+' · '+escHtml(transactionDate(sale.created))+'</p>'+
+      (invoice?'<p>Issuer '+escHtml(doc.issuer_name)+' · Tax ID '+escHtml(doc.issuer_tax)+'</p><p>Buyer '+escHtml(doc.buyer.name)+' · Tax ID '+
+        escHtml(doc.buyer.tax)+' · '+escHtml(doc.buyer.address)+'</p><p>Fiscal submission pending.</p>':"")+
+      (sale.voided_at?'<p>Void · '+escHtml(sale.void_reason)+'</p>':"")+
+      '<table><thead><tr><th>Item</th><th>Quantity</th><th>Unit price</th><th>VAT</th><th>Line total</th></tr></thead><tbody>'+lines+
+      '</tbody></table><p>VAT '+euroCents(sale.tax_cents)+' · Total '+euroCents(sale.total_cents)+'</p><p>'+escHtml(sale.tender==="cash"?"Cash":"External card terminal")+'</p>',"text/html");
+  }
+  function showPosSale(shop,sale) {
+    showDrawerPlacement("Receipt "+sale.receipt_number,
+      '<p>'+escHtml(shop.name)+' · '+euroCents(sale.total_cents)+' · '+(sale.voided_at?"Voided":"Recorded")+'</p>'+
+      (sale.tender==="cash"?'<p>Change due '+euroCents(sale.received_cents-sale.total_cents)+'</p>':"")+
+      '<button class="sheet-go" id="sn-pos-receipt" type="button">Download receipt</button>'+
+      (sale.invoice_details?'<button class="sheet-go" id="sn-pos-draft" type="button">Download invoice draft</button>':"")+
+      '<button class="sheet-go" id="sn-pos-new" type="button">New sale</button><button class="sheet-go" id="sn-pos-back" type="button">Sales history</button>'+
+      (!sale.voided_at?'<details><summary>Record refund and void sale</summary><form id="sn-pos-void" class="test-form">'+
+        '<label>Refund already returned to customer<textarea class="field" name="reason" minlength="3" maxlength="200" required></textarea></label>'+
+        '<button class="sheet-go">Record void</button><p role="status" class="note"></p></form></details>':""),true);
+    $("sn-pos-receipt").onclick=()=>downloadPosDocument(shop.name,sale,false);
+    if ($("sn-pos-draft")) $("sn-pos-draft").onclick=()=>downloadPosDocument(shop.name,sale,true);
+    $("sn-pos-new").onclick=()=>openPosTill(shop);
+    $("sn-pos-back").onclick=()=>openPosHistory(shop);
+    var form=$("sn-pos-void");
+    if (form) form.onsubmit=async function(event){
+      event.preventDefault();event.submitter.disabled=true;
+      var result=await commerceRequest("void",{vendor:shop.id,id:sale.id,reason:form.elements.reason.value});
+      if (!form.isConnected) return;
+      if(result?.ok) showPosSale(shop,result.sale);
+      else {event.submitter.disabled=false;form.querySelector("[role=status]").textContent=storefrontError(result?.error);}
+    };
+  }
+  async function openPosHistory(shop) {
+    showDrawerPlacement("Counter sales · "+shop.name,'<div id="sn-pos-history" role="status">Loading receipts…</div>',true);
+    var root=$("sn-pos-history"), result=await commerceRequest("sales",{vendor:shop.id});
+    if (!root.isConnected) return;
+    if (!result?.ok) {root.textContent=storefrontError(result?.error);return;}
+    shop.storefrontManage=true;shop.storefrontAccount=checkoutAccount();
+    var sales=result.sales || [];
+    root.innerHTML=sales.map(sale=>'<button class="sheet-go tracking-order" type="button" data-pos-sale="'+escHtml(sale.id)+'">Receipt '+
+      sale.receipt_number+' · '+euroCents(sale.total_cents)+(sale.voided_at?' · Voided':'')+'</button>').join("") || '<p>No recorded sales.</p>';
+    root.onclick=event=>{
+      var id=event.target.closest("[data-pos-sale]")?.dataset.posSale, sale=sales.find(row=>row.id===id);
+      if (sale) showPosSale(shop,sale);
+    };
+  }
+  function openStorefrontPickup(shop) {
+    if (!requireCheckoutSignIn()) return;
+    var items=vendorMenu(shop).filter(item=>cartQty(item.i)>0 && itemAvailable(item)).map(item=>({name:item.name,qty:cartQty(item.i)}));
+    if (!items.length) return;
+    openSheet("Store pickup · "+shop.name,'<ul>'+items.map(item=>'<li>'+escHtml(item.qty+" × "+item.name)+'</li>').join("")+'</ul>'+
+      '<p class="note">The vendor confirms when to collect. Pay at the shop.</p><button class="sheet-go primary" id="sn-pickup-request">Request pickup</button><p role="status"></p>');
+    var button=$("sn-pickup-request"), status=button.nextElementSibling;
+    button.onclick=async function(){
+      button.disabled=true;var account=checkoutAccount(), request={kind:"order",vendor_ref:shop.id,items,
+        drops:[{name:"Pickup at "+shop.name,lat:shop.lat,lng:shop.lng}]};
+      var signature=JSON.stringify(request), previous=recoveryRead("vendor-order",account);
+      if (previous && previous.signature!==signature) {status.textContent="A previous order request is still being recovered.";button.disabled=false;return;}
+      var draft=previous || {request:{...request,request_id:crypto.randomUUID()},signature,submitted:Date.now()};
+      recoveryWrite("vendor-order",account,draft);
+      var result=await sendVendorOrder(account,draft);
+      if (!button.isConnected || account!==checkoutAccount()) return;
+      if (result?.ok) {
+        cart.items={};openSheet("Pickup requested","<p>Awaiting vendor confirmation. Pay at the shop.</p>");
+      } else {button.disabled=false;status.textContent="Pickup request saved. You can retry when connected.";}
+    };
+  }
+
   function renderVendorShop() {
     if (!vendor) return;
     var controls = vendor.test ? '<div class="vendor-menu-controls">' +
@@ -4777,6 +5037,7 @@
       '<button class="sheet-go" data-act="suggest-item">Suggest menu item</button>';
     if (!vendor.test && !vendor.quickCheckout) controls += '<button class="sheet-go" data-act="correct-map-listing">Correct map listing</button>';
     if (vendor.canEdit && vendor.editorAccount===checkoutAccount()) controls += '<button class="sheet-go" data-act="editor-add-item">Add menu item</button>';
+    controls+=storefrontMarkup(vendor);
     var rows = vendorMenu(vendor).map(function (item) {
       var photo = profileImage(item.photo);
       var category = (item.name+" "+(item.category || "")).toLowerCase();
@@ -4962,7 +5223,7 @@
     if (!account || trackingAccount!==account) return;
     var saved=recoveryRead("delivery-attention",account) || {};
     var next={}, pending=[];
-    var gps=Date.now()-gpsFixAt<45000 && recentGpsFix?.accuracy<=80 ? recentGpsFix : null;
+    var gps=Date.now()-gpsFixAt<45010 && recentGpsFix?.accuracy<=80 ? recentGpsFix : null;
     for (var row of trackedOrders) {
       if (row.state!=="paid" || row.driver_account!==account || !row.vendor?.id || row.issue) continue;
       var prior=saved[row.id] || {};
@@ -5055,27 +5316,11 @@
     }
   }
   function paintDispatchOrders() {
-    var account=checkoutAccount(), orders=trackingAccount===account ? trackedOrders.filter(activeDelivery) : [];
-    var button=$("sn-pending-orders");
-    button.hidden=!account;
-    button.textContent=orders.length ? "Orders · "+orders.length : "Orders";
+    var account=checkoutAccount();
     paintOrderMapPins();
     shopMarks.concat(actorMarks).forEach(paintNoticePin);
     if ($("sn-task-manager") && taskArea?.account!==account) refreshTaskArea(true);
     paintTaskDeliveries();
-    var list=$("dispatch-order-list");
-    if (!list) return;
-    var html='<p class="note" role="status">'+escHtml(dispatchConnectionFailed ? dispatchConnectionMessage : dispatchMessage || (driverAvailable()
-      ? driverPosition() ? "Driver online · waiting for delivery offers." : "Allow GPS or choose a driver pin."
-      : "Enable the delivery driver role and turn Power on to receive offers."))+'</p>'+
-      (trackingMarkup() || '<p class="note">No delivery orders yet.</p>');
-    if(list.__snHTML!==html){list.__snHTML=html;list.innerHTML=html;}
-  }
-  function openDispatchOrders() {
-    showDrawerPlacement("Delivery orders", '<button class="sheet-go" data-act="task-manager">Task Manager</button><div id="dispatch-order-list"></div>'+driverLocationControls()+
-      (!SNAuth.activeRoles().driver ? '<button class="sheet-go" data-act="enable-delivery">Enable delivery driver</button>' : ''),true);
-    paintDispatchOrders();
-    fitPendingDrawer($("sheet").firstElementChild);
   }
   var taskTopics={news:["News","latest news"],arts:["Arts and culture","arts culture"],weather:["Weather","weather forecast"],
     alerts:["Alerts","emergency alerts"],conflicts:["Conflicts","conflict security"],tech:["Technology breakthroughs","technology breakthroughs"]};
@@ -5188,7 +5433,7 @@
   }
   function openTaskManager() {
     taskArea=null;
-    showDrawerPlacement("Task Manager",'<div id="sn-task-manager"><header><b id="sn-task-area"></b> '+
+    showDrawerPlacement("Area news and statistics",'<div id="sn-task-manager"><header><b id="sn-task-area"></b> '+
       '<button class="sheet-go" type="button" id="sn-task-refresh">Refresh</button></header>'+
       '<section class="profile-section" aria-label="Area statistics"><div id="sn-task-metrics" aria-live="polite"></div></section>'+
       '<section class="profile-section"><h3>Open delivery orders</h3><div id="sn-area-deliveries"></div>'+
@@ -5729,7 +5974,7 @@
       var qty = cartQty(item.i);
       return qty && (!itemAvailable(item) || item.limited && qty * destinations.length > item.quantity);
     })) { say("Check item availability for the selected addresses."); return; }
-    if (vendor.discovered) {
+    if (vendor.discovered || vendor.storefront) {
       var button = $("sn-pay-cart");
       if (!button || button.disabled) return;
       button.disabled = true;
@@ -6163,6 +6408,52 @@
     $("sn-resource-dialog").hidden=true;
     $("sn-resources").setAttribute("aria-expanded","false");
   }
+  async function commerceRequest(action, details={}) {
+    var account=checkoutAccount(), token=authToken();
+    var headers={"Content-Type":"application/json"};
+    if (token) headers.Authorization="Bearer "+token;
+    var result=await fetchJson(action==="get" ? "/api/commerce?vendor="+encodeURIComponent(details.vendor) : "/api/commerce",{
+      method:action==="get" ? "GET" : "POST",headers,cache:"no-store",
+      body:action==="get" ? undefined : JSON.stringify({action,...details}),signal:AbortSignal.timeout(10500)
+    });
+    return account===checkoutAccount() ? result : null;
+  }
+  var fleetEarningsRequest=0;
+  async function loadFleetEarnings() {
+    var status=$("sn-fleet-earnings-status"), chart=$("sn-fleet-earnings-chart");
+    var account=checkoutAccount(), request=++fleetEarningsRequest;
+    chart.replaceChildren();
+    status.textContent=account?"Loading verified rewards…":"Sign in to see rewards.";
+    if (!account) return;
+    var result=await commerceRequest("earnings");
+    if (request!==fleetEarningsRequest || account!==checkoutAccount() || $("sn-resource-dialog").hidden) return;
+    if (!result?.ok || !Array.isArray(result.points)) {status.textContent="Reward history is unavailable.";return;}
+    var values=result.points.map(point=>Number(point.earned)||0);
+    if (!values.length) {status.textContent="No settled rewards in the last 30 days.";return;}
+    var max=Math.max(...values)||1, total=values.reduce((sum,value)=>sum+value,0);
+    status.textContent=total>0 ? total.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})+" AV€ credited" :
+      "No settled rewards in the last 30 days.";
+    chart.innerHTML='<svg viewBox="0 0 300 94" role="img" aria-label="Daily settled swarm rewards"><title>Daily settled swarm rewards</title>'+
+      values.map((value,i)=>{
+        var height=82*value/max;
+        return '<rect x="'+(10*i+1)+'" y="'+(84-height)+'" width="8" height="'+Math.max(1,height)+'" fill="'+(value?"#62c9ff":"#294b64")+
+          '"><title>'+escHtml(result.points[i].date+" · "+value.toFixed(2)+" AV€")+'</title></rect>';
+      }).join("")+'</svg>';
+  }
+  function openFleetConnection() {
+    var url=new URL("/",location.origin);url.searchParams.set("fleet","1");
+    showDrawerPlacement("Connect another device",
+      '<ol><li>Open this link on the other phone or computer.</li><li>Sign in with the same SpaceNet account.</li>'+
+      '<li>Open Device resources on that device, set its budgets, then enable sharing. Keep SpaceNet open while it contributes.</li></ol>'+
+      '<label>Connection link<input id="sn-fleet-link" class="field" readonly value="'+escHtml(url.href)+'"></label>'+
+      '<button class="sheet-go primary" id="sn-fleet-copy" type="button">Copy link</button> '+
+      '<button class="sheet-go" type="button" data-act="home-install">Manage connected devices</button>'+
+      '<p class="note" role="status" id="sn-fleet-copy-status"></p>',true);
+    $("sn-fleet-copy").onclick=async function () {
+      try {await navigator.clipboard.writeText(url.href);if ($("sn-fleet-copy-status")) $("sn-fleet-copy-status").textContent="Link copied.";}
+      catch {$("sn-fleet-link")?.select();}
+    };
+  }
   function bindResourceFleet() {
     var root=$("sn-resource-fleet"), names=resourceNames;
     var resources=Object.keys(names), device=resourceDeviceId(), account="";
@@ -6324,7 +6615,7 @@
       probing = true;
       probeAt = performance.now();
       var controller = new AbortController();
-      var timeout = setTimeout(function () { controller.abort(); }, 4500);
+      var timeout = setTimeout(function () { controller.abort(); }, 4501);
       try {
         var response = await fetch("/api/version?probe=" + Date.now(), { cache: "no-store", signal: controller.signal });
         if (!response.ok) throw new Error("Version endpoint unavailable");
@@ -6458,6 +6749,7 @@
       fitPendingDrawer(dialog);
       probeNetwork();
       refreshFleet();
+      loadFleetEarnings();
       paintCrawlerState();
     });
     $("resource-close").onclick=function(){resetMapDrawer();setDrawerHeight(collapsedDrawerH());};
@@ -6466,6 +6758,9 @@
     setInterval(async function(){await readHardware();sample();}, 1000);
     window.addEventListener("online", sample);
     window.addEventListener("offline", sample);
+    window.addEventListener("spacenet:signed-in",()=>{if (!dialog.hidden) loadFleetEarnings();});
+    window.addEventListener("spacenet:signed-out",()=>{if (!dialog.hidden) loadFleetEarnings();});
+    if (new URLSearchParams(location.search).get("fleet")==="1") button.click();
   }
   function layoutChrome() {
     var W = window.innerWidth, H = window.innerHeight, pad = 10;
@@ -6793,6 +7088,10 @@
   function transactionType(kind) {
     if (kind === "invoice") return "Invoice";
     if (kind === "test_order") return "Test order";
+    if (kind === "pos_sale") return "Counter sale";
+    if (kind === "resource_reward") return "Swarm reward";
+    if (kind === "resource_charge") return "Resource charge";
+    if (kind === "test_refund") return "Test credit returned";
     if (kind === "order_payment") return "Order payment";
     if (kind === "delivery") return "Delivery";
     return String(kind || "").replace(/^wallet:/, "Wallet · ").replace(/[_-]/g, " ");
@@ -6894,13 +7193,23 @@
       (editable?'<label>Explanation<textarea class="field" maxlength="1500" id="hold-explanation"></textarea></label>':'')+actions+
       '<button class="sheet-go" data-act="hold-open">All order payments</button>');
   }
-  function openTransactionHistory() {
+  function walletFundingMarkup() {
+    var cents=walletValue(checkoutAccount());
+    return '<p id="sn-wallet-readout" role="status">'+
+      (cents===null?"Checking wallet balance…":escHtml(walletMoney(cents))+" AV€ in wallet")+'</p>'+
+      '<details><summary>Add money</summary><p class="wallet-promotion">Get 30% extra AV€ with every PayPal top-up</p>'+
+      paypalTopUpMarkup(10)+'</details>';
+  }
+  function openTransactionHistory(wallet=false) {
     if (!checkoutAccount()) {
       openSheet("Transactions", '<p class="note">Sign in to view your account history and invoices.</p>' +
         '<button type="button" class="sheet-go primary" data-act="history-sign-in">Sign in</button>');
       return;
     }
-    openSheet("Transactions", '<form id="sn-history" class="test-form">' +
+    openSheet(wallet?"Wallet":"Transactions", (wallet?walletFundingMarkup():"")+'<form id="sn-history" class="test-form">' +
+      '<label>Activity<select class="field" name="view"><option value="">All activity</option><option value="in">Money in</option>'+
+      '<option value="out">Money out</option><option value="invoices">All invoices</option><option value="received">Invoices received</option>'+
+      '<option value="issued">Invoices issued</option><option value="drafts">Counter invoice drafts</option></select></label>'+
       '<button type="button" class="sheet-go" data-act="hold-open">Order payments and disputes</button><div class="test-times"><label>From (Athens time)<input type="date" class="field" name="from"></label>' +
       '<label>Through (Athens time)<input type="date" class="field" name="to"></label></div>' +
       '<div class="test-times"><label>Type<select class="field" name="kind"><option value="">All types</option></select></label>' +
@@ -6916,7 +7225,10 @@
     var filters, offset = 0, generation = 0;
     async function load(reset) {
       var request = ++generation;
-      if (reset) { rows.replaceChildren(); totals.replaceChildren(); filters = Object.fromEntries(new FormData(form)); offset = 0; }
+      if (reset) {
+        rows.replaceChildren();totals.replaceChildren();filters=Object.fromEntries(new FormData(form));offset=0;
+        if (filters.view) filters.kind="flow:"+filters.view;
+      }
       more.hidden = true;
       exportButton.disabled = true;
       status.textContent = "Loading transactions…";
@@ -6926,7 +7238,8 @@
         var types = form.elements.kind;
         types.replaceChildren(new Option("All types", ""));
         page.types.forEach(function (kind) { types.append(new Option(transactionType(kind), kind)); });
-        types.value = filters.kind;
+        if (!filters.view) types.value=filters.kind;
+        types.disabled=!!filters.view;
         $("sn-history-scope").hidden = !page.admin;
         if (reset) totals.innerHTML = page.totals.map(function (line) {
           return '<p class="note">' + escHtml(transactionType(line.kind)) + ' · ' + line.count + ' · ' +
@@ -6938,16 +7251,23 @@
           entry.className = "sn-txn";
           entry.innerHTML = '<b>' + escHtml(transactionType(row.kind)) + ' · ' + escHtml(row.summary) + '</b>' +
             '<span>' + escHtml(transactionDate(row.event_at)) + ' · ' + escHtml(row.status) + ' · ' +
-            escHtml(row.amount) + ' ' + escHtml(row.currency) + (row.kind === "invoice" ? ' · ' + escHtml(row.access_role) : '') + '</span>' +
+            escHtml(row.amount) + ' ' + escHtml(row.currency) +
+            ({in:" · Money in",out:" · Money out",issued:" · Issued",received:" · Received"}[row.direction] || "") + '</span>' +
             (row.source === "client_recorded" ? '<span>Client-recorded</span>' : '') +
             (row.account_id ? '<span>Account ' + escHtml(row.account_id) + '</span>' : '');
-          if (row.kind === "invoice" && row.document) {
+          if ((row.kind === "invoice" && row.document?.id) || row.document?.sale) {
             var button = document.createElement("button");
             button.type = "button";
             button.className = "sheet-go";
-            button.textContent = "Download invoice";
-            button.addEventListener("click", function () { downloadInvoice(row); });
+            button.textContent = row.kind==="invoice" ? "Download invoice" : "Download receipt";
+            button.onclick=()=>row.kind==="invoice" ? downloadInvoice(row) : downloadPosDocument(row.document.vendor,row.document.sale,false);
             entry.append(button);
+            if (row.document?.invoice_draft) {
+              var draft=document.createElement("button");
+              draft.type="button";draft.className="sheet-go";draft.textContent="Download invoice draft";
+              draft.onclick=()=>downloadPosDocument(row.document.vendor,row.document.sale,true);
+              entry.append(draft);
+            }
           }
           rows.append(entry);
         });
@@ -6960,6 +7280,7 @@
       }
     }
     form.addEventListener("submit", function (e) { e.preventDefault(); load(true); });
+    form.elements.view.onchange=()=>load(true);
     more.addEventListener("click", function () { load(false); });
     exportButton.addEventListener("click", async function () {
       exportButton.disabled = true;
@@ -6968,6 +7289,7 @@
       catch (err) { status.textContent = "CSV export failed."; }
       finally { exportButton.disabled = false; }
     });
+    if (wallet) refreshWalletBalance();
     load(true);
   }
   function currentTaskHtml() {
@@ -7000,7 +7322,7 @@
     var items = Object.values(cart.items).reduce(function (count, qty) { return count + qty; }, 0);
     var html = (active && !state?.history ? '<div class="drawer-cart-line"><span>Cart · ' + items + (items === 1 ? ' item' : ' items') +
       (vendor.externalOrdering ? '' : ' · <b>' + subtotal + ' AV€</b>') + '</span>' +
-      '<button type="button" class="sheet-go primary" data-act="' + (usesTestCheckout(profile.actor) ? "test-checkout" : "open-order") + '"' +
+      '<button type="button" class="sheet-go primary" data-act="' + (vendor.storefront ? "storefront-order" : usesTestCheckout(profile.actor) ? "test-checkout" : "open-order") + '"' +
       ((vendor.externalOrdering ? items > 0 : subtotal > 0) ? '' : ' disabled') + '>Place order</button>'+trackingMarkup(profileId(vendor))+'</div>' : '') +
       (profile.actor.self ? '<nav class="drawer-cart-links" aria-label="Account sections">' +
         '<button type="button" class="sheet-go" data-act="profile-orders">History</button>' +
@@ -7112,7 +7434,7 @@
     function toggleDrawer() {
       if (!d.classList.contains("open") && !$("sheet").children.length && $("active-offer-section").hidden &&
         !radarExpanded && $("sn-resource-dialog").hidden && !$("sn-sheet").classList.contains("on")) {
-        openTaskManager();
+        openRadarTasks();
       } else setDrawerHeight(d.classList.contains("open") ? collapsedDrawerH() : maxDrawerH());
     }
     handle.addEventListener("click", function (e) {
@@ -7252,67 +7574,6 @@
       if (pendingOffer || offerActiveId) setDrawerHeight(Math.round(window.innerHeight / 3));
       else setDrawerHeight(drawerH);
     });
-  }
-  function bindBurger() {
-    var btn = $("sn-burger"), menu = $("menu");
-    if (!btn || !menu || btn.__snBurger) return;
-    btn.__snBurger = true;
-    function setOpen(on) {
-      if (on) menu.removeAttribute("hidden");
-      else menu.setAttribute("hidden", "");
-      btn.setAttribute("aria-expanded", on ? "true" : "false");
-    }
-    btn.addEventListener("click", function (e) {
-      e.preventDefault(); e.stopPropagation();
-      setOpen(menu.hasAttribute("hidden"));
-    });
-    document.addEventListener("click", function (e) {
-      if (menu.hasAttribute("hidden")) return;
-      if (e.target === btn || btn.contains(e.target) || menu.contains(e.target)) return;
-      setOpen(false);
-    });
-    var supportMenu = $("sn-support-menu");
-    if (supportMenu && !supportMenu.__sn) {
-      supportMenu.__sn = true;
-      supportMenu.addEventListener("click", function (e) {
-        e.preventDefault(); e.stopPropagation();
-        setOpen(false);
-        openSupport();
-      });
-    }
-    $("sn-transactions-menu").addEventListener("click", function () {
-      setOpen(false);
-      openTransactionHistory();
-    });
-    $("sn-pending-orders").onclick = openDispatchOrders;
-    $("sn-list-vendor").onclick = function () {
-      setOpen(false);
-      var pt = cityOn && map ? map.getCenter() : here || aim;
-      if (!pt) { locate(function(fix){land(fix);listPt=fix;placeTestPin("vendor");publishQuickVendor();}); return; }
-      listPt=pt;
-      if (!cityOn) openCity(pt);
-      placeTestPin("vendor"); publishQuickVendor();
-    };
-    $("sn-news-menu").addEventListener("click", function () {
-      setOpen(false);
-      openNewsDesk("events");
-    });
-    $("sn-scan-nearby").addEventListener("click", function () {
-      setOpen(false);
-      scanNearbyShops();
-    });
-    var viewBtn = $("sn-view");
-    var outBtn = $("sn-view-out");
-    if (outBtn) outBtn.addEventListener("click", function () { setOpen(false); stepTier(1); });
-    if (viewBtn && !viewBtn.__sn) {
-      viewBtn.__sn = true;
-      paintViewBtn();
-      viewBtn.addEventListener("click", function (e) {
-        e.preventDefault(); e.stopPropagation();
-        setOpen(false);
-        stepTier(-1);
-      });
-    }
   }
   var drawerNews = "";
   var newsQuery = "", newsSearchResults = null, newsSearchId=0;
@@ -7525,14 +7786,10 @@
     return '<article class="drawer-profile home-panel"><header class="home-title">' +
       '<h2>SpaceNet Home</h2><button type="button" class="sheet-x" data-act="home-close" aria-label="Close Home">×</button></header>' +
       '<section class="profile-section" aria-label="Version">' +
-      '<div class="home-build"><span>Loaded <b>' + escHtml(VER) + '</b></span>' +
+      '<div class="home-build"><span>Current <b>' + escHtml(VER) + '</b></span>' +
       '<span>Latest <b id="home-latest"></b></span></div>' +
-      '<button type="button" id="home-update" class="home-update-button" data-act="home-update">Update and restart SpaceNet</button>' +
+      '<button type="button" id="home-update" class="home-update-button" data-act="home-update">Clear cache and reload</button>' +
       '<p class="note" id="home-update-status" role="status"></p></section>' +
-      '<section class="profile-section"><button class="home-update-button" data-act="home-install">Install and connected devices · AV€</button></section>' +
-      '<section class="profile-section"><button class="home-update-button" data-act="home-news">News and crawlers</button></section>' +
-      '<section class="profile-section"><button class="home-update-button" data-act="task-manager">Task Manager</button></section>' +
-      (globalViewActive() ? '<section class="profile-section"><button class="home-update-button" data-act="globe-options">Globe layers</button></section>' : '') +
       '</article>';
   }
   function syncHomeControls() {
@@ -7801,7 +8058,7 @@
           case "scan": case "scan nearby": case "scan nearby shops": case "scan shops": case "nearby":
             scanNearbyShops(); break;
           case "menu": if(vendor) openVendor(vendor); else showDrawerPlacement("Menu","<p>Select a vendor on the map.</p>");break;
-          case "orders": if(checkoutAccount()) openDispatchOrders(); else needLogin("Sign in to see delivery orders.");break;
+          case "orders": case "task manager": openRadarTasks();break;
           case "news": openNewsDesk("events");break;
           case "home": openHomeDrawer();break;
           default: if (globalViewActive()) openGlobeOptions(command); else hunt(command);
@@ -7911,6 +8168,81 @@
     return (360+Math.atan2(Math.sin(delta)*Math.cos(b.lat*rad),
       Math.cos(a.lat*rad)*Math.sin(b.lat*rad)-Math.sin(a.lat*rad)*Math.cos(b.lat*rad)*Math.cos(delta))/rad)%360;
   }
+  var radarTaskScope=null, radarTaskRows=new Map(), radarTasksRequest=0, radarTaskOffset=0;
+  var radarTaskKinds={delivery:"Delivery",order:"Order",booking:"Booking",sale:"Counter sale"};
+  function radarTaskRowsMarkup(rows) {
+    return rows.map(row=>{
+      radarTaskRows.set(row.id,row);
+      return '<button class="sheet-go tracking-order" type="button" data-act="radar-task" data-id="'+escHtml(row.id)+'">'+
+        escHtml([row.name,radarTaskKinds[row.kind],row.stage?.replaceAll("_"," "),row.city,
+          row.delayed?"Delayed":row.problem?"Needs review":""].filter(Boolean).join(" · "))+'</button>';
+    }).join("");
+  }
+  function radarCountsMarkup(rows) {
+    return '<dl class="delivery-brief">'+rows.map(([name,value])=>'<dt>'+name+'</dt><dd>'+
+      escHtml(Number(value || 0).toLocaleString())+'</dd>').join("")+'</dl>';
+  }
+  async function loadRadarTasks(append=false) {
+    if (!radarExpanded) return;
+    var status=$("radar-task-status"), table=$("radar-task-rows"), counts=$("radar-task-counts");
+    var attention=$("radar-task-attention"), driverCounts=$("radar-driver-counts"), more=$("radar-task-more");
+    var account=checkoutAccount(), serial=++radarTasksRequest, form=$("radar-task-filters");
+    if (!append) {radarTaskOffset=0;table.replaceChildren();attention.replaceChildren();counts.replaceChildren();driverCounts.replaceChildren();radarTaskRows.clear();}
+    more.hidden=true;
+    $("radar-driver-settings").innerHTML=account?
+      '<details class="radar-offers"><summary>Driver settings</summary>'+driverLocationControls()+
+        (!SNAuth.activeRoles().driver?'<button class="sheet-go" data-act="enable-delivery">Enable delivery driver</button>':'')+'</details>':"";
+    if (!account) {status.textContent="Sign in to see task history and statistics.";return;}
+    status.textContent="Loading tasks…";
+    var filters=Object.fromEntries(new FormData(form));
+    if (filters.city==="@view") {
+      filters.city="";
+      filters.bounds=radarTaskScope?.bounds;
+    }
+    var data=await commerceRequest("radar",{...filters,offset:radarTaskOffset});
+    if (serial!==radarTasksRequest || !radarExpanded || account!==checkoutAccount()) return;
+    if (!data?.ok) {status.textContent="Task statistics are unavailable. Use Refresh statistics to retry.";return;}
+    var scope=data.network?"SpaceNet network":"Your tasks";
+    status.textContent=scope+" · "+Number(data.outstanding || 0).toLocaleString()+" open";
+    if (!append) {
+      var city=form.elements.city, previous=city.value;
+      city.replaceChildren(new Option("All locations",""),...(radarTaskScope?.bounds?[new Option("Visible map area","@view")]:[]),
+        ...(data.cities || []).map(name=>new Option(name,name)));
+      city.value=Array.from(city.options).some(option=>option.value===previous)?previous:"";
+      var a=data.attention || [], m=data.counts || {}, d=data.drivers || {};
+      attention.innerHTML=radarTaskRowsMarkup(a.slice(0,4)) || '<p class="note">No open tasks.</p>';
+      if (a.length>4 || data.outstanding>4) attention.insertAdjacentHTML("beforeend",'<button class="sheet-go" data-act="radar-show-open">Show all open tasks</button>');
+      counts.innerHTML='<h3>Lifetime tasks</h3>'+radarCountsMarkup([["Total",m.total],["Completed",m.completed],["Pending",m.pending],
+        ["Ongoing",m.ongoing],["Cancelled",m.cancelled],["Problems",m.problems],["Delayed",m.delayed]]);
+      driverCounts.innerHTML=radarCountsMarkup([[data.network?"All listed drivers":"My driver record",d.total],["Online",d.online],["Assigned",d.assigned],
+        ["SpaceNet",d.native],["Partners",d.partner],["Guests",d.guest]]);
+    }
+    var rows=data.rows || [];
+    table.insertAdjacentHTML("beforeend",radarTaskRowsMarkup(rows) || (!append?'<p class="note">No tasks match these filters.</p>':""));
+    radarTaskOffset+=rows.length;
+    more.hidden=!data.more;
+  }
+  function openRadarTasks() {
+    if (!radarExpanded) {toggleRadar();return;}
+    $("drawer-tools").scrollTop=0;
+    $("radar-close").focus({preventScroll:true});
+    loadRadarTasks();
+  }
+  async function openRadarTask(id) {
+    var row=radarTaskRows.get(id);
+    if (!row) return;
+    if (row.kind==="delivery") {
+      var order=trackedOrders.find(item=>item.id===id);
+      if (!order) order=(await commerceRequest("delivery",{id}))?.order;
+      if (order) openTrackedOrder(id,order);
+      return;
+    }
+    if (row.kind==="order") {openOrderHolds(id);return;}
+    var shop=row.shop_ref && [row.lat,row.lng].every(Number.isFinite) ? {id:row.shop_ref,name:row.name,lat:row.lat,lng:row.lng} : null;
+    if (!shop) return;
+    if (row.kind==="booking") openStorefrontBookings(shop);
+    else openPosHistory(shop);
+  }
   function syncRadarHud() {
     var origin=radarOrigin(), account=checkoutAccount(), rows=[];
     if (cityOn && origin && account && account===fleetPinAccount) {
@@ -7958,6 +8290,8 @@
   }
   function closeRadar() {
     radarExpanded=false;
+    radarTasksRequest++;
+    radarTaskRows.clear();
     radarSession++;
     if (radarWatch!==null) navigator.geolocation?.clearWatch(radarWatch);
     radarWatch=null;
@@ -8023,6 +8357,7 @@
       return;
     }
     resetMapDrawer();
+    radarTaskScope=currentTaskArea().scope;
     radarExpanded=true;
     var session=++radarSession;
     showRadarDetection(null);
@@ -8036,6 +8371,7 @@
     paintFleetVisibility();
     watchRadarLocation();
     syncRadarHud();
+    loadRadarTasks();
     refreshFleetMap();
     try {
       if(window.DeviceOrientationEvent?.requestPermission && await DeviceOrientationEvent.requestPermission()!=="granted") return;
@@ -8080,7 +8416,6 @@
     });
     bindGps();
     bindLogo();
-    bindBurger();
     bindSearchMic();
     bindDrawer();
     bindMonitor();
@@ -8088,6 +8423,14 @@
     bindNews();
     $("radar-team").value=radarTeam;
     $("radar-range").value=String(radarRange);
+    $("radar-task-filters").onsubmit=function(event){event.preventDefault();loadRadarTasks();};
+    $("radar-task-filters").onchange=()=>{
+      $("radar-task-history").open=true;
+      loadRadarTasks();
+    };
+    $("radar-task-more").onclick=()=>loadRadarTasks(true);
+    window.addEventListener("spacenet:signed-in",()=>loadRadarTasks());
+    window.addEventListener("spacenet:signed-out",()=>loadRadarTasks());
     $("radar-close").onclick=function () {
       closeRadar();
       setDrawerHeight(collapsedDrawerH());
@@ -8118,17 +8461,7 @@
         event.preventDefault();
         event.stopPropagation();
         if (!checkoutAccount()) {window.SNAuth?.open();return;}
-        var cents=walletValue(checkoutAccount());
-        var html='<p id="sn-wallet-readout" role="status">'+
-          (cents===null?"Checking wallet balance…":escHtml(walletMoney(cents))+" AV€ in wallet")+'</p>' +
-          '<p class="wallet-promotion">Get 30% extra AV€ with every PayPal top-up</p>' +
-          paypalTopUpMarkup(10);
-        if (ownerMail()) html+='<p class="note">Pool '+Math.round(poolGet()).toLocaleString("en-GB")+' AV€ · owner only.</p>';
-        html+='<div class="wallet-other-options"><button type="button" class="sheet-go" data-act="topup" data-rail="stripe">Stripe</button>' +
-          '<button type="button" class="sheet-go" data-act="topup" data-rail="revolut">Revolut</button>' +
-          '<button type="button" class="sheet-go" data-act="withdraw">Withdraw</button></div>';
-        openSheet("Wallet",html);
-        refreshWalletBalance();
+        openTransactionHistory(true);
       });
       document.addEventListener("input",event=>{if(event.target.id==="sn-add-eur")paintTopUpEstimate();});
     }
@@ -8185,7 +8518,7 @@
       }, true);
     }
     document.addEventListener("click", function (e) {
-      if (e.target.closest("#sn-burger,#sn-pending-orders,#sn-money,#sn-me,#sn-support,#sn-view,#sn-view-out")) {
+      if (e.target.closest("#sn-burger,#sn-money,#sn-me,#sn-support")) {
         resetMapDrawer();
         setDrawerHeight(collapsedDrawerH());
       }
@@ -8295,7 +8628,15 @@
       }
       if (act === "track-order") openTrackedOrder(id);
       if (act === "delivery-resolve") openDeliveryResolution(driverAssignment?.id===id ? driverAssignment : trackedOrders.find(row=>row.id===id));
-      if (act === "task-manager") openTaskManager();
+      if (act === "area-news") openTaskManager();
+      if (act === "radar-task") openRadarTask(id);
+      if (act === "radar-show-open") {
+        $("radar-task-filters").reset();
+        $("radar-task-filters").elements.state.value="open";
+        $("radar-task-history").open=true;
+        loadRadarTasks();
+        $("radar-task-history").scrollIntoView({block:"start"});
+      }
       if (act === "delivery-route") {
         var delivery=driverAssignment?.id===id ? driverAssignment : trackedOrders.find(row=>row.id===id) || inspectedOrder;
         if(delivery?.id===id) drawAcceptedRoute(delivery);
@@ -8447,14 +8788,19 @@
       }
       if (act === "home-update") hardReset();
       if (act === "home-install") openDeviceHub();
+      if (act === "fleet-connect") openFleetConnection();
+      if (act === "storefront-settings" && vendor) openStorefrontSettings(vendor);
+      if (act === "storefront-back" && vendor) openVendor(vendor);
+      if (act === "storefront-book" && vendor) openStorefrontBooking(vendor);
+      if (act === "storefront-bookings" && vendor) openStorefrontBookings(vendor);
+      if (act === "storefront-pos" && vendor) openPosTill(vendor);
+      if (act === "storefront-sales" && vendor) openPosHistory(vendor);
+      if (act === "storefront-pickup" && vendor) openStorefrontPickup(vendor);
+      if (act === "storefront-order" && vendor) resumeCheckout();
       if (act === "install-dismiss") {$("sn-install-entry").hidden=true;}
       if (act === "install-container") promptInstall();
       if (act === "home-device") openDeviceSettings(id);
       if (act === "home-resources") $("sn-resources").click();
-      if (act === "home-news") {
-        openNewsDesk("events");
-        $("sheet").focus({preventScroll:true});
-      }
       if (act === "open-public-offer") {
         var offer=publicOffers.find(row=>row.id===id);
         if (offer) visitWorkspaceVendor({id:offer.vendor_ref,name:offer.vendor_name,lat:offer.lat,lng:offer.lng});
@@ -8583,7 +8929,7 @@
       if (act === "enable-delivery" && checkoutAccount()) {
         if (!enableDeliveryRole()) return;
         ensureDriverGps();
-        $("sn-pending-orders").click();
+        openRadarTasks();
         refreshDispatch();
       }
       if (act === "insert-actor") { placeTestPin(t.dataset.role); if(t.dataset.role==="vendor") publishQuickVendor(); }
@@ -9814,7 +10160,7 @@
     finishPayPalReturn();
     refreshStartupShell();
     findClaimMatches(false);
-    window.__SN_4500 = true;
+    window.__SN_4501 = true;
     window.SN = {
       talk: talk, say: say, cam: cam,
       getMap: function () { return map; },
