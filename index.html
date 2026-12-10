@@ -4,13 +4,13 @@
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no"/>
 <title>Astranov SpaceNet</title>
-<meta name="astranov-build" content="4500"/>
+<meta name="astranov-build" content="4501"/>
 <meta name="theme-color" content="#02040a"/>
 <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate"/>
 <link rel="manifest" href="/manifest.webmanifest"/>
 <link rel="apple-touch-icon" href="/apple-touch-icon.png"/>
 <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png"/>
-<link rel="stylesheet" href="/js/vendor/leaflet.css?v=4500"/>
+<link rel="stylesheet" href="/js/vendor/leaflet.css?v=4501"/>
 <style>
 :root{
   --bg:#02040a; --fg:#e8fbff; --muted:#8ec8d8; --accent:#4df0ff;
@@ -52,13 +52,11 @@ button{cursor:pointer}
   background:rgba(4,16,28,.94);color:#4df0ff;font:700 18px/1 system-ui;
   box-shadow:0 0 6px rgba(77,240,255,.16);padding:0;
 }
-#sn-burger[aria-expanded="true"]{background:#1a3cff;color:#fff;border-color:#1a3cff}
 #logo{
   justify-self:center;border:1px solid rgba(77,240,255,.45);border-radius:10px;background:#000;color:#4df0ff;
   font:800 12px/1 system-ui;letter-spacing:.12em;padding:8px 6px;white-space:nowrap;
   text-shadow:none;
 }
-#sn-pending-orders{position:fixed;z-index:51;top:calc(var(--safe-t) + var(--top-row) + var(--gap));left:calc(var(--safe-l) + var(--ctrl) + var(--gap));background:#071525;color:#4df0ff;border:1px solid #4df0ff;border-radius:10px;padding:4px 6px;font:700 12px system-ui}
 #sn-money{
   min-width:var(--ctrl);height:var(--ctrl);border-radius:10px;border:1px solid rgba(77,240,255,.7);
   background:rgba(4,16,28,.94);color:#4df0ff;display:inline-flex;flex-direction:row;
@@ -207,6 +205,11 @@ body.delivery-flash::after{content:"";position:fixed;inset:0;z-index:85;pointer-
 .radar-dot.red{background:#ff7b83;box-shadow:0 0 7px #ff5d68}
 .radar-offers{border-top:1px solid #315467;padding-top:8px}
 .radar-offers summary{padding:4px 0;cursor:pointer;color:#c7f5ff;font-weight:700}
+#radar-task-more[hidden],#sn-fleet-earnings-chart:empty{display:none}
+#sn-fleet-earnings-chart svg{width:100%;height:auto;max-height:144px;display:block}
+.pos-lines{display:grid;gap:8px}.pos-lines fieldset{display:flex;flex-wrap:wrap;gap:8px}.pos-lines label{flex:1;min-width:100px}
+#sn-pos-form label[hidden]{display:none}
+.vendor-storefront{border-inline-start:3px solid var(--storefront-accent,#4df0ff);padding-inline-start:10px}
 #active-offer-section{overflow:auto;max-height:65%;flex-shrink:0}#active-offer-section>.sheet-x{float:right}#drawer:not(.open) #active-offer-section{display:none}
 #drawer-tools{overflow:auto;flex:0 1 auto;max-height:60%;min-height:0}
 #drawer-tools:has(>section[hidden]+section[hidden]),#drawer:not(.open) #drawer-tools{display:none}
@@ -240,19 +243,6 @@ body.delivery-flash::after{content:"";position:fixed;inset:0;z-index:85;pointer-
 @keyframes sn-wide-sweep{to{--sn-radar-angle:360deg}}
 @media (prefers-reduced-motion:reduce){.radar-sweep,#sn-radar .radar-sweep{animation:none}}
 
-#menu{
-  position:fixed;z-index:55;left:var(--safe-l);
-  top:calc(var(--safe-t) + var(--top-row) + 6px);
-  display:flex;flex-direction:column;gap:4px;width:min(220px, calc(100vw - 20px));
-  padding:6px;border-radius:12px;background:rgba(4,14,28,.97);
-  border:1px solid rgba(77,240,255,.28);box-shadow:0 8px 22px rgba(0,0,0,.4);
-}
-#menu[hidden]{display:none}
-#menu button{
-  display:flex;align-items:center;gap:8px;width:100%;height:36px;padding:0 10px;
-  border-radius:8px;border:1px solid rgba(126,233,255,.22);background:rgba(4,16,28,.9);
-  color:#e8fbff;font:700 11px/1 system-ui;letter-spacing:.05em;text-align:left;
-}
 #gps.armed{border-color:#b3f1ff;background:#153d70;box-shadow:0 0 13px #55caff88}
 @keyframes sn-pulse{0%,100%{box-shadow:0 0 0 0 rgba(77,240,255,.4)}50%{box-shadow:0 0 0 5px rgba(77,240,255,0)}}
 
@@ -674,7 +664,7 @@ textarea.field,#sn-support-matter{min-height:88px}
 
 <header id="top">
   <div class="top-controls">
-    <button type="button" id="sn-burger" aria-label="Menu" aria-expanded="false" aria-controls="menu">☰</button>
+    <button type="button" id="sn-burger" aria-label="Menu" disabled>☰</button>
     <button type="button" id="sn-resources" aria-label="Device resources" aria-description="Battery, RAM, CPU and network" aria-controls="sn-resource-dialog" aria-expanded="false"><span id="sn-resource-legend" aria-hidden="true"><span>BAT</span><span>RAM</span><span>CPU</span><span>NET</span></span><canvas id="sn-spark" width="100" height="42" aria-hidden="true"></canvas></button>
   </div>
   <button type="button" id="logo" aria-label="Astranov.eu Home" aria-controls="sheet" aria-expanded="false">ASTRANOV.EU</button>
@@ -684,7 +674,6 @@ textarea.field,#sn-support-matter{min-height:88px}
   </div>
   <span id="sn-radar-status" role="status"></span>
 </header>
-<button type="button" id="sn-pending-orders" aria-controls="sheet" hidden>Orders</button>
 
 <button type="button" id="sn-power" class="on" aria-label="Receive offers" aria-pressed="true">
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 2v9M7 5a8 8 0 1 0 10 0"/></svg>
@@ -708,18 +697,6 @@ textarea.field,#sn-support-matter{min-height:88px}
 <div id="sn-level" hidden></div>
 
 
-
-<nav id="menu" hidden>
-  <button type="button" id="sn-list-vendor">🏪 List vendor here</button>
-  <button type="button" id="sn-scan-nearby">Scan nearby shops</button>
-  <button type="button" id="sn-news-menu">News</button>
-  <button type="button" id="sn-transactions-menu">Transactions</button>
-  <button type="button" id="sn-support-menu">SUPPORT DESK</button>
-  <button type="button" id="sn-view">Zoom in</button>
-  <button type="button" id="sn-view-out">Zoom out</button>
-  <button type="button" id="sn-compass">COMPASS</button>
-  <button type="button" id="sn-portions">PORTIONS</button>
-</nav>
 
 <button type="button" id="sn-me" aria-label="Login"><span class="ph">IN</span></button>
 <button type="button" id="gps" aria-label="GPS" aria-controls="sheet" title="Find my location">
@@ -762,12 +739,35 @@ textarea.field,#sn-support-matter{min-height:88px}
   <dl id="sn-resource-readings"></dl>
   <p id="sn-monitor-source" role="status">Browser readings · CPU and memory reflect this page.</p>
   <div id="sn-resource-fleet"></div>
+  <section class="profile-section" aria-labelledby="sn-fleet-earnings-title">
+    <h3 id="sn-fleet-earnings-title">Swarm earnings · last 30 days</h3>
+    <p id="sn-fleet-earnings-status" class="note" role="status"></p><div id="sn-fleet-earnings-chart"></div>
+    <button class="sheet-go" type="button" data-act="fleet-connect">Connect another device</button>
+  </section>
   <section class="profile-section"><h3>Crawlers</h3><p id="sn-crawler-state" class="note" role="status"></p><button class="sheet-go" type="button" id="sn-restart-crawlers">Re-initiate crawlers</button></section>
   <button class="sheet-go" type="button" id="sn-connect-monitor">Connect readings file</button>
   <details><summary>Read this computer’s hardware</summary><p>Download the helper to your computer. With Python installed, run <code>python -m pip install psutil</code>, then <code>python astranov_monitor.py</code>. Connect the generated <code>astranov-resources.json</code> file here in desktop Chrome or Edge. Keep the helper running while monitoring. On Windows, CPU temperature can be read when LibreHardwareMonitor is running and exposes a CPU sensor.</p><a href="/downloads/astranov_monitor.py" download>Download hardware monitor</a></details>
 </section>
 <section id="radar-section" aria-labelledby="radar-title" hidden>
-  <header><b id="radar-title">Nearby drivers</b><button class="sheet-x" type="button" id="radar-close" aria-label="Close radar">×</button></header>
+  <header><b id="radar-title">Task Manager</b><button class="sheet-x" type="button" id="radar-close" aria-label="Close radar">×</button></header>
+  <section id="radar-current" class="profile-section" aria-label="Open tasks">
+    <h3>Needs attention now</h3>
+    <p id="radar-task-status" class="note" role="status"></p><div id="radar-task-attention"></div>
+  </section>
+  <form id="radar-task-filters" class="radar-controls">
+    <label>Task type<select name="kind" aria-label="Task type"><option value="">All tasks</option><option value="delivery">Deliveries</option><option value="order">Orders</option><option value="booking">Bookings</option><option value="sale">Counter sales</option></select></label>
+    <label>Status<select name="state" aria-label="Task status"><option value="">All statuses</option><option value="pending">Pending</option><option value="ongoing">Ongoing</option><option value="completed">Completed</option><option value="cancelled">Cancelled</option><option value="open">Open tasks</option></select></label>
+    <label>Location<select name="city" aria-label="Task location"><option value="">All locations</option><option value="@view">Visible map area</option></select></label>
+    <button type="submit" class="sheet-go">Refresh statistics</button>
+  </form>
+  <div id="radar-task-counts" class="profile-section"></div>
+  <details class="radar-offers" id="radar-task-history"><summary>Task history</summary><div id="radar-task-rows"></div>
+    <button class="sheet-go" id="radar-task-more" type="button" hidden>Show more tasks</button>
+  </details>
+  <section class="profile-section"><h3>Driver statistics</h3><div id="radar-driver-counts"></div></section>
+  <button class="sheet-go" type="button" data-act="area-news">Area news and statistics</button>
+  <div id="radar-driver-settings"></div>
+  <h3>Nearby drivers</h3>
   <div class="radar-scan">
     <div id="radar-display" class="radar-face" aria-hidden="true"><span class="radar-sweep"></span><span id="radar-drawer-blips" class="radar-blips"></span></div>
     <div>
@@ -802,10 +802,10 @@ textarea.field,#sn-support-matter{min-height:88px}
 <div id="toast" role="status"></div>
 <div id="line" role="status"></div>
 
-<script src="/js/vendor/leaflet.js?v=4500"></script>
-<script src="/js/spacenet/partners/types.js?v=4500"></script>
-<script src="/js/spacenet/partners/client.js?v=4500"></script>
-<script src="/js/spacenet/app.js?v=4500"></script>
-<script src="/js/spacenet/auth.js?v=4500"></script>
+<script src="/js/vendor/leaflet.js?v=4501"></script>
+<script src="/js/spacenet/partners/types.js?v=4501"></script>
+<script src="/js/spacenet/partners/client.js?v=4501"></script>
+<script src="/js/spacenet/app.js?v=4501"></script>
+<script src="/js/spacenet/auth.js?v=4501"></script>
 </body>
 </html>
