@@ -30,15 +30,21 @@
     }
     return "";
   }
+  function clearLegacyCookies(at) {
+    if (at && getCook("sn_at")!==at) return;
+    setCook("sn_at","",0,true);
+    setCook("sn_rt","",0,true);
+    if (!at || getCook("sn_at")===at) {
+      setCook("sn_at","",0);
+      setCook("sn_rt","",0);
+    }
+  }
   function saveCredentials(session,share=false) {
     var previous=read("sn:access","");
     write("sn:access",session.access_token);
     if (spaceNet) {
       setCook(refreshCookie,session.refresh_token,session.refresh_token?2592000:0,true);
-      if (previous && getCook("sn_at")===previous) {
-        setCook("sn_at","",0);
-        setCook("sn_rt","",0);
-      }
+      if (previous) clearLegacyCookies(previous);
     }
     if (!spaceNet || share) {
       setCook("sn_at",session.access_token,2592000);
@@ -49,9 +55,7 @@
     var previous=token();
     write("sn:user","");write("sn:access","");write("sn:pkce","");write("sn:pending-email","");
     setCook(refreshCookie,"",0,spaceNet);
-    if (!spaceNet || previous && getCook("sn_at")===previous) {
-      setCook("sn_at","",0);setCook("sn_rt","",0);
-    }
+    if (!spaceNet || previous) clearLegacyCookies(spaceNet?previous:null);
     setCook("sn_pkce","",0);setCook("sn_back","",0);
   }
   function paintSignedOut() {

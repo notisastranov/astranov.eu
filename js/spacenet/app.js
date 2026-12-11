@@ -1,5 +1,5 @@
 /*
- * SpaceNet 4507
+ * SpaceNet 4508
  *
  * Astranov Script is the project's name for this stack:
  * - JavaScript for the SpaceNet browser app and Node.js API handlers.
@@ -11,7 +11,7 @@
  */
 (function () {
   "use strict";
-  var VER = "4507";
+  var VER = "4508";
   var INTRO_MS = 13000;
   var LAND = [], BORDERS = [];
   function unpackLines(pack) {
@@ -10961,7 +10961,7 @@
     finishPayPalReturn();
     refreshStartupShell();
     findClaimMatches(false);
-    window.__SN_4507 = true;
+    window.__SN_4508 = true;
     window.SN = {
       talk: talk, say: say, cam: cam,
       getMap: function () { return map; },
