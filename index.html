@@ -4,13 +4,13 @@
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no"/>
 <title>Astranov SpaceNet</title>
-<meta name="astranov-build" content="4508"/>
+<meta name="astranov-build" content="4509"/>
 <meta name="theme-color" content="#02040a"/>
 <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate"/>
 <link rel="manifest" href="/manifest.webmanifest"/>
 <link rel="apple-touch-icon" href="/apple-touch-icon.png"/>
 <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png"/>
-<link rel="stylesheet" href="/js/vendor/leaflet.css?v=4508"/>
+<link rel="stylesheet" href="/js/vendor/leaflet.css?v=4509"/>
 <style>
 :root{
   --bg:#02040a; --fg:#e8fbff; --muted:#8ec8d8; --accent:#4df0ff;
@@ -297,10 +297,13 @@ body.delivery-flash::after{content:"";position:fixed;inset:0;z-index:85;pointer-
 body.drawer-covers-map-controls :is(#gps,#sn-me){visibility:hidden}
 .sn-self-pin{box-sizing:border-box;display:grid!important;place-items:center;border:2px solid #ccf8ff;border-radius:50%;background:#0761be;box-shadow:0 0 0 4px #4bc9ff44,0 0 12px #62d6ff}
 .sn-self-pin span{width:7px;height:7px;background:#f4fdff;border-radius:50%;pointer-events:none}
-.gps-view-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;margin:6px 0 12px}
-#sheet .gps-view-button{min-height:55px;width:100%;margin:0;padding:7px 9px;display:flex;align-items:center;justify-content:flex-start;gap:8px;text-align:left;line-height:1.25;font-size:14px;font-weight:750;color:#e8f9ff;border:1px solid #549eea;border-radius:11px;background:linear-gradient(155deg,#143e75,#081e39);box-shadow:inset 0 0 11px #3a8deb39,0 0 10px #2177e143}
-#sheet .gps-view-button[aria-pressed="true"]{border-color:#96eeff;background:linear-gradient(155deg,#126fc1,#063259);box-shadow:inset 0 0 13px #75ddff4a,0 0 13px #4bb7ff85}
-.gps-view-symbol{flex:none;color:#a9e7ff;font-size:21px;line-height:1}
+.gps-clock{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin:8px 0 12px}
+.gps-clock div{min-width:0}
+.gps-clock dt{font-weight:750;color:#c5efff}
+.gps-clock dd{margin:3px 0;color:#e8fbff;font-variant-numeric:tabular-nums}
+.gps-clock small{display:block;color:var(--muted);overflow-wrap:anywhere}
+.gps-route-options{margin:12px 0;padding:7px 9px;border:1px solid #315467;border-radius:8px}
+.gps-route-options label{display:flex;align-items:center;gap:8px;min-height:32px}
 .gps-location-tools{display:flex;flex-wrap:wrap;align-items:center;gap:6px 9px}
 .gps-location-tools .sheet-go{margin:0;min-height:40px}
 .gps-location-tools [hidden]{display:none}
@@ -531,7 +534,12 @@ textarea.field,#sn-support-matter{min-height:88px}
 #sn-sound svg{width:20px;height:20px}
 #sn-sound.on{color:#4df0ff;background:#11244a}
 #sn-sound.on .sound-mute{display:none}
-#sn-brightness{position:fixed;z-index:51;right:var(--safe-r);width:var(--ctrl);height:var(--ctrl);min-height:0;padding:0;font-size:21px}
+#sn-brightness{
+  position:fixed;z-index:51;right:var(--safe-r);width:var(--ctrl);height:var(--ctrl);box-sizing:border-box;
+  display:grid;place-items:center;margin:0;padding:0;border:1px solid #63caff;border-radius:10px;
+  background:#082441;color:#65ccff;font:700 21px/1 system-ui;
+  text-shadow:0 0 6px #2c8fff;box-shadow:0 0 10px #258cff85,inset 0 0 9px #2689ff35;
+}
 .sn-rail{position:fixed;z-index:53;display:flex;flex-direction:column;align-items:center;gap:4px;padding:4px;width:max(34px,var(--ctrl));box-sizing:border-box;border:1px solid #3a92af;border-radius:10px;background:#071525;color:#e8fbff}
 .sn-rail[hidden],.sn-rail.rail-no-room{display:none}
 .sn-rail output{font:750 10px system-ui}
@@ -705,7 +713,7 @@ textarea.field,#sn-support-matter{min-height:88px}
 <section class="sn-rail" id="sn-volume-panel" hidden aria-label="Volume">
   <output id="sn-volume-value" for="sn-volume">0%</output><input type="range" id="sn-volume" min="0" max="100" aria-label="Volume">
 </section>
-<button type="button" class="sheet-go" id="sn-brightness" aria-label="Map brightness" aria-controls="sn-brightness-panel" aria-expanded="false">☀</button>
+<button type="button" id="sn-brightness" aria-label="Map brightness" aria-controls="sn-brightness-panel" aria-expanded="false">☀</button>
 <section class="sn-rail" id="sn-brightness-panel" hidden aria-label="Map brightness">
   <output id="brightness-value" for="map-brightness"></output><input type="range" id="map-brightness" min="35" max="120" aria-label="Map brightness">
 </section>
@@ -828,12 +836,12 @@ textarea.field,#sn-support-matter{min-height:88px}
 <div id="toast" role="status"></div>
 <div id="line" role="status"></div>
 
-<script src="/js/vendor/leaflet.js?v=4508"></script>
-<script src="/js/spacenet/partners/types.js?v=4508"></script>
-<script src="/js/spacenet/partners/client.js?v=4508"></script>
-<script src="/js/runtime/assistant.js?v=4508"></script>
-<script src="/js/runtime/map-spaces.js?v=4508"></script>
-<script src="/js/spacenet/app.js?v=4508"></script>
-<script src="/js/spacenet/auth.js?v=4508"></script>
+<script src="/js/vendor/leaflet.js?v=4509"></script>
+<script src="/js/spacenet/partners/types.js?v=4509"></script>
+<script src="/js/spacenet/partners/client.js?v=4509"></script>
+<script src="/js/runtime/assistant.js?v=4509"></script>
+<script src="/js/runtime/map-spaces.js?v=4509"></script>
+<script src="/js/spacenet/app.js?v=4509"></script>
+<script src="/js/spacenet/auth.js?v=4509"></script>
 </body>
 </html>

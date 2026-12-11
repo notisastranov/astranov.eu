@@ -1,5 +1,5 @@
 /*
- * SpaceNet 4508
+ * SpaceNet 4509
  *
  * Astranov Script is the project's name for this stack:
  * - JavaScript for the SpaceNet browser app and Node.js API handlers.
@@ -11,7 +11,7 @@
  */
 (function () {
   "use strict";
-  var VER = "4508";
+  var VER = "4509";
   var INTRO_MS = 13000;
   var LAND = [], BORDERS = [];
   function unpackLines(pack) {
@@ -1652,10 +1652,21 @@
     intro = false;
   }
   function bindGps() {
-    var btn = $("gps");
-    btn.onclick=function () {
-      if (gpsDriving) returnToGlobal();
-      else requestGpsView(gpsLocated && cityOn?"driving":"nearby");
+    $("gps").onclick=()=>{
+      var showNotice=$("drawer").classList.contains("open") && (pendingOffer ||
+        deliveryAttention.some(item=>item.urgent) || !$("sn-order-guidance").hidden || !$("sn-system-notice").hidden);
+      if (gpsDriving) {
+        returnToGlobal(undefined,showNotice);
+        if (!showNotice) openGpsDrawer();
+        return;
+      }
+      var mode=gpsLocated && cityOn?"driving":"nearby";
+      routeFreeZoom=true;
+      if (!showNotice) {
+        if (!$("sn-gps-controls")) openGpsDrawer();
+        else setDrawerHeight(collapsedDrawerH());
+      }
+      requestGpsView(mode);
     };
   }
   var gpsLocated=false, gpsDriving=false, gpsFollowing=false, gpsModeWatch=null, gpsModeRevision=0;
@@ -1663,23 +1674,30 @@
   var gpsShowAccuracy=true;
   try {gpsShowAccuracy=localStorage.getItem("sn:gps-accuracy")!=="0";} catch {}
   function openGpsDrawer() {
-    showDrawerPlacement("GPS and map views",'<div id="sn-gps-controls"><p class="note" id="sn-gps-status" role="status"></p>'+
-      '<div class="gps-view-grid">'+[
-        ["global","◎","Global view"],
-        ["driving","➤","Start driving mode"],["drone","⌖","Drone view"]
-      ].map(([id,icon,label])=>'<button type="button" class="gps-view-button" aria-pressed="false" data-act="gps-view" data-id="'+id+'">'+
-        '<span class="gps-view-symbol" aria-hidden="true">'+icon+'</span><span class="gps-view-label">'+label+'</span></button>').join("")+
-      '</div><div class="gps-location-tools"><button type="button" class="sheet-go" data-act="gps-recenter">Recenter on me</button>'+
+    showDrawerPlacement("Navigation",'<div id="sn-gps-controls"><p class="note" id="sn-gps-status" role="status"></p>'+
+      '<dl class="gps-clock"><div><dt>Local date and time</dt><dd><time id="sn-local-time"></time><small id="sn-local-zone"></small></dd></div>'+
+      '<div><dt>UTC date and time</dt><dd><time id="sn-utc-time"></time><small>UTC (UTC+00:00)</small></dd></div></dl>'+
+      '<div class="gps-location-tools"><button type="button" class="sheet-go" data-act="gps-recenter">Recenter on me</button>'+
       '<button type="button" class="sheet-go" data-act="gps-nearby">Scan nearby</button>'+
       '<button type="button" class="sheet-go" data-act="gps-follow" hidden>Pause following</button>'+
-      '<label><input type="checkbox" id="sn-gps-accuracy"'+(gpsShowAccuracy?" checked":"")+'> Show GPS accuracy</label></div></div>');
-    if (!deliveryAttention.length) setDrawerHeight(Math.min(offerDrawerH(),Math.max(286,Math.round(innerHeight*.43))));
-    $("sn-gps-accuracy").onchange=function () {
-      gpsShowAccuracy=this.checked;
-      try {localStorage.setItem("sn:gps-accuracy",gpsShowAccuracy?"1":"0");} catch {}
-      paintCurrentLocation();
+      '<label><input type="checkbox" id="sn-gps-accuracy"'+(gpsShowAccuracy?" checked":"")+'> Show GPS accuracy</label></div>'+
+      '<fieldset class="gps-route-options"><legend>Route preferences</legend>'+Object.entries(routeOptions).map(([id,label])=>
+        '<label><input type="checkbox" data-route-pref="'+id+'"> '+label+'</label>').join("")+'</fieldset></div>',
+      "docked");
+    $("sn-gps-controls").onchange=event=>{
+      var field=event.target;
+      if (field.id==="sn-gps-accuracy") {
+        gpsShowAccuracy=field.checked;
+        try {localStorage.setItem("sn:gps-accuracy",gpsShowAccuracy?"1":"0");} catch {}
+        paintCurrentLocation();
+      } else if (Object.hasOwn(routeOptions,field.dataset.routePref)) {
+        var current=routePreferences();
+        current[field.dataset.routePref]=field.checked;
+        try {localStorage.setItem(routePreferencesKey(),JSON.stringify(current));} catch {}
+      }
     };
     paintGpsDrawer();
+    paintNavigationClock();
   }
   function paintGpsDrawer() {
     var button=$("gps"), mode=gpsDriving?"globe":cityOn && gpsLocated?"drive":"locate";
@@ -1692,11 +1710,12 @@
     }
     var panel=$("sn-gps-controls");
     if (!panel) return;
-    var active=globalViewActive()?"global":cityOn?(gpsDriving?"driving":"drone"):"";
-    panel.querySelectorAll("[data-act=gps-view]").forEach(function (button) {
-      button.setAttribute("aria-pressed",String(button.dataset.id===active));
-      if (button.dataset.id==="driving") button.querySelector(".gps-view-label").textContent=gpsDriving?"Driving mode":"Start driving mode";
-    });
+    var account=checkoutAccount();
+    if (panel.dataset.account!==account) {
+      panel.dataset.account=account;
+      var options=routePreferences();
+      panel.querySelectorAll("[data-route-pref]").forEach(field=>{field.checked=!!options[field.dataset.routePref];});
+    }
     var follow=panel.querySelector("[data-act=gps-follow]");
     follow.hidden=!gpsDriving;
     follow.textContent=gpsFollowing?"Pause following":"Resume following";
@@ -1712,7 +1731,6 @@
   }
   function requestGpsView(mode) {
     if (pickingDestination) endDestinationPick();
-    if (mode==="drone") stopDrivingMode();
     if (mode==="driving" && gpsLocated && here && cityOn) {
       gpsSeq++;
       gpsPanelNotice="";
@@ -1722,24 +1740,23 @@
       return;
     }
     gpsPanelNotice="Finding your location…";
-    if (!$("sn-gps-controls")) openGpsDrawer();
     var panel=$("sn-gps-controls");
     paintGpsDrawer();
     locate(function (point,coords) {
-      if (!panel.isConnected) return;
+      if (panel && !panel.isConnected) return;
       rememberMapLocation(point);
       gpsLocated=true;
       gpsTelemetry={speed:coords.speed,heading:coords.heading};
       gpsPanelNotice="";
       if (!cityOn) openCity(point);
       paintCurrentLocation();
-      centerStreetMap(point,mode==="driving"?18:mode==="drone"?16:17);
+      centerStreetMap(point,mode==="driving"?18:17);
       discoverNearby(point);
       pullListings();
       if (mode==="driving") startDrivingMode();
       paintGpsDrawer();
     },function (error) {
-      if (!panel.isConnected) return;
+      if (panel && !panel.isConnected) return;
       if (!gpsDriving) gpsLocated=false;
       gpsPanelNotice=error?.code===1 ? "Allow location access in your browser to find your position." : "GPS is unavailable. Try Recenter on me again.";
       if (here) {
@@ -1792,23 +1809,21 @@
     if (follow && cityOn && here) centerStreetMap(here,18);
     paintGpsDrawer();
   }
-  function returnToGlobal(point) {
+  function returnToGlobal(point,keepNotice=false) {
     if (pickingDestination) endDestinationPick();
     point=point || (cityOn && map?map.getCenter():regionLevel?regionMap.getCenter():null) || here || aim || pointUnder();
     gpsSeq++;
     gpsPanelNotice="";
     leaveCityMap();
     if (regionLevel) hideRegions();
-    resetMapDrawer();
-    setDrawerHeight(collapsedDrawerH());
+    if (!keepNotice) {
+      resetMapDrawer();
+      setDrawerHeight(collapsedDrawerH());
+    }
     intro=false;
     aim=point || {lat:0,lng:0};
     settleTier(2,aim,true);
     paintViewBtn();
-  }
-  function changeGpsMapView(mode) {
-    if (mode==="global") returnToGlobal();
-    else requestGpsView(mode);
   }
   var discoveredShops = [], websiteProfiles = new Map(), websiteRetry = new Map(), enrichmentRunning = false;
   async function enrichVisibleShops() {
@@ -1929,7 +1944,7 @@
       var fresh = await (liveRequest || fetchJson(url,{signal:AbortSignal.timeout(24000)}));
       if (request !== discoveryRequest) return;
       vendorCrawlerState=fresh?.vendors?.length
-        ? (fresh.cached ? "Using saved listings." : "Updated "+new Date().toLocaleTimeString()+".")
+        ? (fresh.cached ? "Using saved listings." : "Updated "+spaceNetDateTime(Date.now(),undefined,true)+".")
         : saved.length ? "Live scan unavailable; showing saved listings." : "No live results.";
       paintCrawlerState();
       if (!fresh?.vendors?.length) {
@@ -2200,7 +2215,10 @@
     if ($("sn-sheet").classList.contains("on")) closeSheet();
     else paintDrawerContent();
     $("sheet").scrollTop = 0;
-    if (compact) {
+    if (compact==="docked") {
+      drawerBeforePlacement={height:collapsedDrawerH(),scroll:0};
+      setDrawerHeight(collapsedDrawerH());
+    } else if (compact) {
       drawerBeforePlacement={height:collapsedDrawerH(),scroll:0};
       fitPendingDrawer($("sheet").firstElementChild);
     }
@@ -2665,7 +2683,6 @@
       return true;
     }
     var addresses = deliveryLocations().filter(function (pin) { return pin.savedDelivery || pin.accountId === checkoutAccount(); });
-    var prefs = routePreferences();
     var providerSettings = (person.roles || []).some(role => ["owner","super_admin","admin"].includes(role))
       ? '<h3>Free AI providers</h3><select id="sn-provider"><option value="groq">Groq</option><option value="gemini">Gemini</option><option value="openrouter">OpenRouter Free</option></select>' +
         '<input class="field" id="sn-provider-key" type="password" autocomplete="off" placeholder="Provider API key">' +
@@ -2675,10 +2692,7 @@
       (person.phoneConfirmed ? 'Verified' : 'Unconfirmed') + '</p>' +
       '<label>Phone with country code<input id="sn-phone-number" type="tel" class="field" value="' + escHtml(person.phone || "") + '"></label>' +
       '<label>WhatsApp verification code<input id="sn-phone-code" inputmode="numeric" class="field"></label>' +
-      '<button class="sheet-go" data-act="verify-phone">Send or confirm WhatsApp code</button><p id="sn-phone-result" role="status"></p>' + '<h3>Route preferences</h3>' + Object.keys(routeOptions).map(function (key) {
-      return '<button class="sheet-go" data-act="route-pref" data-id="' + key + '" aria-pressed="' + !!prefs[key] + '">' +
-        routeOptions[key] + ' · ' + (prefs[key] ? 'On' : 'Off') + '</button>';
-    }).join("") + '<button class="sheet-go" data-act="profile-transactions">Transactions</button><h3>Delivery addresses</h3><p class="note">' + escHtml(person.address || "") + '</p>' +
+      '<button class="sheet-go" data-act="verify-phone">Send or confirm WhatsApp code</button><p id="sn-phone-result" role="status"></p>' + '<button class="sheet-go" data-act="profile-transactions">Transactions</button><h3>Delivery addresses</h3><p class="note">' + escHtml(person.address || "") + '</p>' +
       addresses.map(function (pin) {
         return '<p><button type="button" class="sheet-go" data-act="profile-address" data-id="' +
           escHtml(pin.id) + '">' + escHtml(pin.name) + ' · Show on map</button></p>';
@@ -3481,7 +3495,7 @@
     var fields = [
       ["Items",items.map(item=>item.qty+" × "+item.name).join(", ") || "Not recorded"],
       ["Volume",measured ? (volume/1000).toLocaleString("en-GB")+" L" : volume>0 ? "At least "+(volume/1000).toLocaleString("en-GB")+" L · some items unmeasured" : "Not recorded"],
-      ["Delivery schedule",Number.isFinite(time) ? "Deliver by "+new Date(time).toLocaleString(undefined,{dateStyle:"medium",timeStyle:"short",timeZone:"Europe/Athens"})+" (Greece time)" : details.schedule==="asap" ? "As soon as possible" : "Not recorded"],
+      ["Delivery schedule",Number.isFinite(time) ? "Deliver by "+transactionDate(time)+" (Greece time)" : details.schedule==="asap" ? "As soon as possible" : "Not recorded"],
       ["Priority",details.priority==="vip" ? "VIP · direct delivery" : details.priority==="normal" ? "Normal" : "Not recorded"],
       ["Payment",[payment,payment && paymentState].filter(Boolean).join(" · ") || "Not recorded"],
       ["Customer",order.buyer_name || (order.mine ? "You" : order.state==="offered" ? "Available after acceptance" : "Name not recorded")],
@@ -3865,7 +3879,8 @@
     map.stop().fitBounds(bounds,{paddingTopLeft:[side,top],paddingBottomRight:[side,bottom],maxZoom,animate:false});
   }
   function fitOfferRoute() {
-    if (routeFreeZoom || gpsDriving || radarExpanded || mapSpaceView || $("sn-gps-controls") || !routeLayer) return;
+    if (routeFreeZoom || gpsDriving || radarExpanded || mapSpaceView || !routeLayer ||
+        $("drawer").classList.contains("open") && $("sn-gps-controls")) return;
     var bounds=L.latLngBounds([]).extend(routeLayer.getBounds());
     if (driverMark) bounds.extend(driverMark.getLatLng());
     fitStreetBounds(bounds,16);
@@ -4300,8 +4315,8 @@
       '<label>Price (AV€)<input class="field" name="price" type="number" min="0.01" max="99999" step="0.01" required></label>' +
       '<label>Volume (mL)<input class="field" name="volume" type="number" min="1" max="9999999"></label>' +
       '<label><input name="stock" type="checkbox" checked> Available</label>' +
-      '<div class="test-times"><label>Available from<input class="field" type="time" name="from"></label>' +
-      '<label>Available until<input class="field" type="time" name="until"></label></div>' +
+      '<div class="test-times"><label>Available from<input class="field" type="time" lang="en-GB" name="from"></label>' +
+      '<label>Available until<input class="field" type="time" lang="en-GB" name="until"></label></div>' +
       '<p class="note">Times use this device’s clock. Leave both blank for all day.</p>' +
       '<p role="alert" class="note"></p><button class="sheet-go primary">Save item</button>' +
       '<button type="button" class="sheet-go" data-act="test-menu">Back</button></form>');
@@ -4656,7 +4671,7 @@
     openSheet("Checkout", '<form id="test-order-form" class="test-form">' +
       deliveryPicker(clients) +
       '<label>Street address and number<input name="street" class="field" maxlength="220" autocomplete="street-address" placeholder="For the selected map pin"></label>' +
-      '<label>Deliver by<input name="deliver_by" type="datetime-local" class="field"></label>' +
+      '<label>Deliver by<input name="deliver_by" type="datetime-local" lang="en-GB" step="1" class="field"></label>' +
       (pricing ? '<label>Priority<select class="field" name="priority"><option value="normal">Normal</option><option value="vip">VIP direct · +3 AV€</option></select></label>' : "") +
       '<p class="note" id="sn-test-total"></p>' +
       '<p class="note" id="sn-test-credit">Loading test credit…</p>' +
@@ -5016,13 +5031,13 @@
     }
   }
   function localBookingTime(date) {
-    return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,16);
+    return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,19);
   }
   async function openMapSpaceBooking(shop) {
     if (!cityOn && [shop.lat,shop.lng].every(Number.isFinite)) openCity(shop);
     showDrawerPlacement("Book a mapped space · "+shop.name,
-      '<form class="test-form" id="sn-map-space-booking"><div class="test-times"><label>Start<input class="field" name="starts" type="datetime-local" required></label>'+
-      '<label>End<input class="field" name="ends" type="datetime-local" required></label></div><p class="note">Times use this device’s time zone. Payment is arranged with the vendor.</p>'+
+      '<form class="test-form" id="sn-map-space-booking"><div class="test-times"><label>Start<input class="field" name="starts" type="datetime-local" lang="en-GB" step="1" required></label>'+
+      '<label>End<input class="field" name="ends" type="datetime-local" lang="en-GB" step="1" required></label></div><p class="note">Times use this device’s time zone. Payment is arranged with the vendor.</p>'+
       '<button class="sheet-go" type="button" id="sn-map-space-check">Check availability</button>'+
       '<label>Space<select class="field" name="space" aria-label="Space" required></select></label><p class="note" id="sn-map-space-price"></p>'+
       '<button class="sheet-go primary" type="submit" disabled>Reserve this space</button> '+
@@ -5102,7 +5117,7 @@
     if (!result?.ok) {status.textContent=mapSpaceError(result?.error);return;}
     status.textContent=message;
     status.nextElementSibling.innerHTML=(result.bookings || []).map(row=>'<article class="sn-txn"><b>'+escHtml(row.label)+'</b><span>'+
-      escHtml(new Date(row.starts_at).toLocaleString()+" – "+new Date(row.ends_at).toLocaleString())+'</span><span>'+
+      escHtml(spaceNetDateTime(row.starts_at)+" – "+spaceNetDateTime(row.ends_at))+'</span><span>'+
       escHtml([row.state,row.quoted_cents?euroCents(row.quoted_cents)+" quoted":"Price on request",row.customer_name].filter(Boolean).join(" · "))+'</span>'+
       (result.can_manage && row.state==="pending"?'<button class="sheet-go" type="button" data-reservation="'+escHtml(row.id)+'" value="confirmed">Confirm</button> '+
         '<button class="sheet-go" type="button" data-reservation="'+escHtml(row.id)+'" value="declined">Decline</button> ':"")+
@@ -5204,8 +5219,8 @@
     var rental=storefrontType(shop)==="rental";
     showDrawerPlacement(rental?"Reserve a vehicle":"Book a stay",
       '<form class="test-form" id="sn-storefront-booking"><p class="note">'+escHtml(shop.name)+'</p>'+
-      '<div class="test-times"><label>'+(rental?"Pickup date":"Check-in")+'<input class="field" name="arrive" type="date" required></label>'+
-      '<label>'+(rental?"Return date":"Check-out")+'<input class="field" name="depart" type="date" required></label></div>'+
+      '<div class="test-times"><label>'+(rental?"Pickup date":"Check-in")+'<input class="field" name="arrive" type="date" lang="en-GB" required></label>'+
+      '<label>'+(rental?"Return date":"Check-out")+'<input class="field" name="depart" type="date" lang="en-GB" required></label></div>'+
       '<label>'+(rental?"Vehicles":"Rooms")+'<input class="field" name="units" type="number" min="1" max="'+escHtml(shop.storefront?.capacity || 1)+'" value="1" required></label>'+
       '<p class="note">Minimum '+escHtml(shop.storefront?.min_days || 1)+' '+(rental?"days":"nights")+
       ' · '+(shop.storefront?.instant?"Instant confirmation when available.":"Vendor confirmation required.")+' Payment is arranged with the vendor.</p>'+
@@ -5234,7 +5249,7 @@
     if (!result?.ok) {status.textContent=storefrontError(result?.error);return;}
     status.textContent=message;
     var canManage=result.can_manage===true;
-    body.innerHTML=(result.bookings || []).map(row=>'<article class="sn-txn"><b>'+escHtml(row.arrive+" – "+row.depart+" · "+row.units+
+    body.innerHTML=(result.bookings || []).map(row=>'<article class="sn-txn"><b>'+escHtml(spaceNetCalendarDate(row.arrive)+" – "+spaceNetCalendarDate(row.depart)+" · "+row.units+
       (row.template==="rental"?" vehicle(s)":" room(s)"))+'</b><span>'+escHtml([row.state,row.customer_name].filter(Boolean).join(" · "))+'</span>'+
       ((canManage && row.state==="pending")?'<button class="sheet-go" data-booking="'+escHtml(row.id)+'" value="confirmed">Confirm</button>'+
         '<button class="sheet-go" data-booking="'+escHtml(row.id)+'" value="declined">Decline</button>':"")+
@@ -5398,7 +5413,7 @@
       var sample = /pizza|margherita/.test(category)?"pizza":/coffee|espresso|latte|cappuccino/.test(category)?"coffee":/beer|lager|ale\b/.test(category)?"beer":"";
       var thumbnail = photo || ((item.sample || vendor.test) && sample ? "/js/spacenet/assets/products/"+sample+".webp" : "");
       var available = itemAvailable(item);
-      var details = [vendor.externalOrdering || !item.price ? "Price from vendor" : item.price + (item.sample ? " test AV€" : " AV€"), vendor.externalOrdering || item.sample ? "" : item.hours, item.category, item.weight_g && item.weight_g+" g", item.temperature_c!=null ? item.temperature_c+" °C" : "", item.expires ? (item.expires<=Date.now()?"Spoiled":"Deliver by "+new Date(item.expires).toLocaleString()) : "",
+      var details = [vendor.externalOrdering || !item.price ? "Price from vendor" : item.price + (item.sample ? " test AV€" : " AV€"), vendor.externalOrdering || item.sample ? "" : spaceNetOpeningHours(item.hours), item.category, item.weight_g && item.weight_g+" g", item.temperature_c!=null ? item.temperature_c+" °C" : "", item.expires ? (item.expires<=Date.now()?"Spoiled":"Deliver by "+spaceNetDateTime(item.expires)) : "",
         item.limited ? item.quantity + " in stock" : "", available ? "" : "Unavailable"].filter(Boolean);
       return '<article class="test-item profile-menu-item">' +
         (thumbnail ? '<img width="58" height="58" src="' + escHtml(thumbnail) + '" title="'+(photo?'Vendor photo':'Sample product photo')+'" alt="'+(photo?'':'Sample image')+'" loading="lazy">' : '<span class="item-placeholder" aria-label="Item image unavailable">📦</span>') +
@@ -6058,9 +6073,10 @@
   }
   function orderGuidance(message) {
     var status=$("sn-order-status");
-    if (status.textContent!==message) status.textContent=message;
+    var changed=status.textContent!==message;
+    if (changed) status.textContent=message;
     $("sn-order-guidance").hidden=!message;
-    if (message && drawerH<=collapsedDrawerH()+8) fitPendingDrawer();
+    if (changed && message && drawerH<=collapsedDrawerH()+8) fitPendingDrawer();
   }
   function waitingGuidance() {
     var steps=[];
@@ -6441,8 +6457,9 @@
     routeLayer=null;
   }
   var routeOptions = { signals: "Avoid traffic lights", highways: "Avoid highways", major: "Avoid major streets" };
+  function routePreferencesKey() {return "sn:routes:"+(checkoutAccount() || "guest");}
   function routePreferences() {
-    try { return JSON.parse(localStorage.getItem("sn:routes:" + checkoutAccount()) || "{}") || {}; }
+    try { return JSON.parse(localStorage.getItem(routePreferencesKey()) || "{}") || {}; }
     catch { return {}; }
   }
   async function preferredRoute(routes, prefs) {
@@ -6764,19 +6781,39 @@
     speakIfVoice(answer,fromVoice);
   }
 
-  function clockLine(d, utc) {
-    var opt = { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", hour12: false };
-    if (utc) opt.timeZone = "UTC";
-    try { return d.toLocaleString("en-GB", opt) + (utc ? " UTC" : ""); } catch (e) { return d.toISOString(); }
+  var displayClockFormatters=new Map();
+  function spaceNetDateTime(value,zone,timeOnly=false) {
+    if (value==null || value==="") return "";
+    var date=value instanceof Date?value:new Date(value);
+    if (!Number.isFinite(date.getTime())) return "";
+    zone ||= Intl.DateTimeFormat().resolvedOptions().timeZone;
+    var formatter=displayClockFormatters.get(zone);
+    if (!formatter) {
+      formatter=new Intl.DateTimeFormat("en-GB",{calendar:"gregory",numberingSystem:"latn",timeZone:zone,
+        day:"2-digit",month:"2-digit",year:"numeric",hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"});
+      displayClockFormatters.set(zone,formatter);
+    }
+    var parts=Object.fromEntries(formatter.formatToParts(date).map(({type,value})=>[type,value]));
+    var clock=[parts.hour,parts.minute,parts.second].join(":");
+    return timeOnly?clock:[parts.day,parts.month,parts.year.padStart(4,"0")].join("/")+" "+clock;
   }
-  function paintIsland() {
-    var d = new Date();
-    var loc = $("sn-local"), utc = $("sn-utc");
-    if (loc) loc.textContent = clockLine(d, false);
-    if (utc) utc.textContent = clockLine(d, true);
-    var node = $("sn-node");
-    if (node) node.textContent = "";
-    layoutChrome();
+  function spaceNetCalendarDate(value) {
+    var parts=/^(\d{4})-(\d{2})-(\d{2})$/.exec(value || "");
+    return parts?[parts[3],parts[2],parts[1]].join("/"):"";
+  }
+  function spaceNetOpeningHours(value) {
+    return String(value || "").replace(/\b(?:[01]\d|2[0-4]):[0-5]\d\b(?!:)/g,clock=>clock+":00");
+  }
+  function paintNavigationClock() {
+    var local=$("sn-local-time"), utc=$("sn-utc-time");
+    if (!local || !utc) return;
+    var now=new Date(), zone=Intl.DateTimeFormat().resolvedOptions().timeZone;
+    var offset=-now.getTimezoneOffset(), digits=n=>String(n).padStart(2,"0");
+    var label=(offset<0?"-":"+")+digits(Math.floor(Math.abs(offset)/60))+":"+digits(Math.abs(offset)%60);
+    local.textContent=spaceNetDateTime(now,zone);
+    utc.textContent=spaceNetDateTime(now,"UTC");
+    local.dateTime=utc.dateTime=now.toISOString();
+    $("sn-local-zone").textContent=(zone || "Device time")+" (UTC"+label+")";
   }
   var resourceFrames = 0;
   function closeResourceMonitor() {
@@ -6813,7 +6850,7 @@
       values.map((value,i)=>{
         var height=82*value/max;
         return '<rect x="'+(10*i+1)+'" y="'+(84-height)+'" width="8" height="'+Math.max(1,height)+'" fill="'+(value?"#62c9ff":"#294b64")+
-          '"><title>'+escHtml(result.points[i].date+" · "+value.toFixed(2)+" AV€")+'</title></rect>';
+          '"><title>'+escHtml(spaceNetCalendarDate(result.points[i].date)+" · "+value.toFixed(2)+" AV€")+'</title></rect>';
       }).join("")+'</svg>';
   }
   function openFleetConnection() {
@@ -6872,7 +6909,7 @@
           devices.filter(row=>row.online && row.available).length+" available for mining";
         $("sn-fleet-devices").innerHTML=devices.map(row=>'<li><b>'+escHtml(row.label)+' · '+escHtml(row.device.slice(0,6))+'</b> · '+
           (row.online ? (row.background?"Background":"Online")+(row.available?" · Available for mining":" · Sharing off") :
-          "Last seen "+escHtml(new Date(row.last_seen).toLocaleString()))+'</li>').join("");
+          "Last seen "+escHtml(spaceNetDateTime(row.last_seen)))+'</li>').join("");
       }
       var meter=data?.metering;
       var amount=value=>Number(value).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})+" AV€";
@@ -7334,7 +7371,7 @@
       var element=$(id), height=element.getBoundingClientRect().height;
       if (!height) continue;
       var style=getComputedStyle(element);
-      chrome+=height+(parseFloat(style.marginTop)||0)+(parseFloat(style.marginBottom)||0);
+      chrome+=height+(id==="search"?0:parseFloat(style.marginTop)||0)+(parseFloat(style.marginBottom)||0);
     }
     var body=content ? Math.max(content.scrollHeight,content.getBoundingClientRect().height) : 0;
     setDrawerHeight(Math.min(limit,Math.ceil(chrome+body+16)));
@@ -7349,7 +7386,9 @@
     document.documentElement.style.setProperty("--drawer-h", drawerH + "px");
     var open = drawerH > minH + 8;
     if (!open && newsSelection && newsPlayerReady) newsPlayer.pauseVideo();
+    var wasOpen=d.classList.contains("open");
     d.classList.toggle("open", open);
+    if (open && !wasOpen) paintNavigationClock();
     $("handle").setAttribute("aria-expanded", String(open));
     $("handle").setAttribute("aria-label", open ? "Collapse sheet" : "Expand sheet");
     $("sn-radar").setAttribute("aria-expanded",String(open && radarExpanded));
@@ -7477,7 +7516,7 @@
     setDrawerHeight(collapsedDrawerH());
   }
   function transactionDate(value) {
-    return value ? new Date(value).toLocaleString(undefined, { timeZone: "Europe/Athens" }) : "";
+    return spaceNetDateTime(value,"Europe/Athens");
   }
   function transactionType(kind) {
     if (kind === "invoice") return "Invoice";
@@ -7604,8 +7643,8 @@
       '<label>Activity<select class="field" name="view"><option value="">All activity</option><option value="in">Money in</option>'+
       '<option value="out">Money out</option><option value="invoices">All invoices</option><option value="received">Invoices received</option>'+
       '<option value="issued">Invoices issued</option><option value="drafts">Counter invoice drafts</option></select></label>'+
-      '<button type="button" class="sheet-go" data-act="hold-open">Order payments and disputes</button><div class="test-times"><label>From (Athens time)<input type="date" class="field" name="from"></label>' +
-      '<label>Through (Athens time)<input type="date" class="field" name="to"></label></div>' +
+      '<button type="button" class="sheet-go" data-act="hold-open">Order payments and disputes</button><div class="test-times"><label>From (Athens time)<input type="date" lang="en-GB" class="field" name="from"></label>' +
+      '<label>Through (Athens time)<input type="date" lang="en-GB" class="field" name="to"></label></div>' +
       '<div class="test-times"><label>Type<select class="field" name="kind"><option value="">All types</option></select></label>' +
       '<label>Order<select class="field" name="sort"><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select></label></div>' +
       '<label id="sn-history-scope" hidden>Accounts<select class="field" name="scope"><option value="own">My account</option><option value="all">All accounts</option></select></label>' +
@@ -7826,7 +7865,9 @@
     pullTxnsRemote();
     flushTransactions();
     function toggleDrawer() {
-      if (!d.classList.contains("open") && !$("sheet").children.length && $("active-offer-section").hidden &&
+      if (!d.classList.contains("open") && $("sn-gps-controls")) {
+        fitPendingDrawer($("sheet").firstElementChild);
+      } else if (!d.classList.contains("open") && !$("sheet").children.length && $("active-offer-section").hidden &&
         !radarExpanded && $("sn-resource-dialog").hidden && !$("sn-sheet").classList.contains("on")) {
         openRadarTasks();
       } else setDrawerHeight(d.classList.contains("open") ? collapsedDrawerH() : maxDrawerH());
@@ -8069,7 +8110,7 @@
         return '<div class="market-row"><div><b>' + escHtml(item.name) + '</b>' +
           (item.symbol ? '<small>' + escHtml(item.symbol) + '</small>' : '') + '</div>' +
           '<div><b>' + label + '</b>' + (price ? '<small>' + (quote.stale ? 'Last available · ' : '') +
-            escHtml(new Date(quote.timestamp).toLocaleString()) + '</small>' : '') + '</div></div>';
+            escHtml(spaceNetDateTime(quote.timestamp)) + '</small>' : '') + '</div></div>';
       }).join("") + '</section>';
     }).join("");
   }
@@ -8163,7 +8204,7 @@
     fetchJson(endpoint, { cache:"no-store", signal:AbortSignal.timeout(12000) }).then(function (data) {
       newsDeskCache[section] = { data: data, until: Date.now() + (data && data.items && data.items.length ? 60000 : 15000) };
       newsDeskLoading[section] = false;
-      newsCrawlerState=data?.items?.length ? "Updated "+new Date().toLocaleTimeString()+"." : data
+      newsCrawlerState=data?.items?.length ? "Updated "+spaceNetDateTime(Date.now(),undefined,true)+"." : data
         ? "No recent stories returned." : "News sources unavailable.";
       paintCrawlerState();
       if (drawerNews === section) paintDrawerContent();
@@ -8982,7 +9023,7 @@
     $("radar-results").hidden=false;
     panel.hidden=false;
     panel.innerHTML='<header><b>'+escHtml(row.name)+'</b><button class="sheet-go" type="button" data-radar-record-close>Back to list</button></header>'+
-      '<p>'+escHtml([radarRecordLabel(row),state,row.city,row.stage?.replaceAll("_"," "),row.created?new Date(row.created).toLocaleString():"",
+      '<p>'+escHtml([radarRecordLabel(row),state,row.city,row.stage?.replaceAll("_"," "),spaceNetDateTime(row.created),
         row.delayed?"Delayed":row.problem?"Needs review":""].filter(Boolean).join(" · "))+'</p>'+
       (group==="tasks" && (!radarHasPoint(row.customer)) ? '<p class="note">'+(["delivery","order"].includes(row.kind)?
         "No delivery destination available for this record.":"This task has no delivery route.")+'</p>':"")+
@@ -9367,7 +9408,6 @@
       if (!act) return;
       var id = t.getAttribute("data-id");
       var i = Number(t.getAttribute("data-i"));
-      if (act==="gps-view" && ["global","driving","drone"].includes(id)) changeGpsMapView(id);
       if (act==="gps-recenter") requestGpsView(gpsDriving?"driving":"nearby");
       if (act==="gps-follow") setGpsFollowing(!gpsFollowing);
       if (act==="gps-nearby") scanNearbyShops();
@@ -9494,12 +9534,6 @@
         });
       }
       if (act === "home-account" && window.SNAuth && SNAuth.open) SNAuth.open();
-      if (act === "route-pref" && checkoutAccount() && Object.hasOwn(routeOptions,id)) {
-        var prefs = routePreferences();
-        prefs[id] = !prefs[id];
-        localStorage.setItem("sn:routes:" + checkoutAccount(), JSON.stringify(prefs));
-        openOwnProfile();
-      }
       if (act === "save-provider") {
         var input = $("sn-provider-key"), result = $("sn-provider-status");
         var credential = input.value.trim();
@@ -9561,7 +9595,7 @@
         anchor.insertAdjacentHTML("afterend",'<form id="editor-item" class="test-form"><label>Name<input class="field" name="product" required maxlength="80"></label><label>Description<textarea class="field" name="note" maxlength="300"></textarea></label><label>Preview picture<input class="field" name="image" type="file" accept="image/*"></label>' + offerTypeSelect(previous?.offer_type) +
           '<label>Price (AV€)<input class="field" name="price" type="number" min=".01" max="9999.99" step=".01" required></label><label>Volume (mL)<input class="field" name="volume" type="number" min="1" max="9999999"></label><label>Stock<input class="field" name="stock" type="number" min="0" max="99999" value="1" required></label><fieldset><legend>Available days</legend>' +
           ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"].map((day,idx)=>'<label><input type="checkbox" name="day" value="'+idx+'" checked> '+day+'</label>').join(" ") +
-          '</fieldset><label>From<input class="field" type="time" name="from"></label><label>Until<input class="field" type="time" name="until"></label><button class="sheet-go">Save item</button><p role="status"></p></form>');
+          '</fieldset><label>From<input class="field" type="time" lang="en-GB" name="from"></label><label>Until<input class="field" type="time" lang="en-GB" name="until"></label><button class="sheet-go">Save item</button><p role="status"></p></form>');
         $("editor-item").scrollIntoView({block:"nearest"});
                 if(previous) {
           var fields=$("editor-item").elements;
@@ -9940,8 +9974,7 @@
       if (act === "next") advanceStage(id);
       if (act === "pay") payJob(id);
     });
-    paintIsland();
-    setInterval(paintIsland, 1000);
+    setInterval(()=>{if ($("drawer").classList.contains("open")) paintNavigationClock();},1000);
   }
   function openDeposit() {
     var money = $("sn-money");
@@ -10722,6 +10755,7 @@
   }
   function layoutQuickSliders() {
     var support=$("sn-support").getBoundingClientRect(), button=$("sn-brightness");
+    button.style.right=window.innerWidth-support.right+"px";
     button.style.top=Math.round(support.bottom+8)+"px";
     [["sn-brightness","sn-brightness-panel"],["sn-sound","sn-volume-panel"]].forEach(([id,panelId])=>{
       var anchor=$(id).getBoundingClientRect(), panel=$(panelId);
@@ -10961,7 +10995,7 @@
     finishPayPalReturn();
     refreshStartupShell();
     findClaimMatches(false);
-    window.__SN_4508 = true;
+    window.__SN_4509 = true;
     window.SN = {
       talk: talk, say: say, cam: cam,
       getMap: function () { return map; },
@@ -10985,6 +11019,7 @@
       goCityFromGlobe: goCityFromGlobe, startTransaction: startTransaction, openPeerMessage: openPeerMessage
     };
     window.addEventListener("spacenet:signed-in", function () {
+      paintGpsDrawer();
       paintMoney();
       refreshWalletBalance();
       paintPower();
