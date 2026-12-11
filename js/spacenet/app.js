@@ -1,5 +1,5 @@
 /*
- * SpaceNet 4504
+ * SpaceNet 4505
  *
  * Astranov Script is the project's name for this stack:
  * - JavaScript for the SpaceNet browser app and Node.js API handlers.
@@ -11,7 +11,7 @@
  */
 (function () {
   "use strict";
-  var VER = "4504";
+  var VER = "4505";
   var INTRO_MS = 13000;
   var LAND = [], BORDERS = [];
   function unpackLines(pack) {
@@ -380,26 +380,17 @@
   }
   function fitView() {
     var w = window.innerWidth, h = window.innerHeight;
-    if (canvas) {
-      canvas.style.position = "fixed";
-      canvas.style.left = "0";
-      canvas.style.top = "0";
-      canvas.style.right = "0";
-      canvas.style.bottom = "0";
-      canvas.style.width = w + "px";
-      canvas.style.height = h + "px";
-      canvas.style.display = "block";
-    }
-    var top = 16, bot = h - 16;
+    var visibleTop=visualViewportTop, visibleBottom=h-visualViewportBottom;
+    var top=visibleTop+16, bot=visibleBottom-16;
     var isl = visRect($("island"));
     var panel = visRect($("panel"));
     if (isl) top = Math.max(top, isl.bottom + 12);
     if (panel) bot = Math.min(bot, panel.top - 12);
     if (globalViewActive() && drawerH>collapsedDrawerH()+8 && ($("sn-globe-search") || $("sn-gps-controls"))) {
-      top=Math.max(top,64);
-      bot=Math.min(bot,h-drawerH-16);
+      top=Math.max(top,visibleTop+64);
+      bot=Math.min(bot,visibleBottom-drawerH-16);
     }
-    if (bot - top < 80) { top = 16; bot = h - 16; }
+    if (bot - top < 80) { top = visibleTop+16; bot = visibleBottom-16; }
     var cx = w / 2;
     var cy = (top + bot) / 2;
     var base = Math.max(tierI === 2 ? 48 : 120, Math.min((bot - top) * 0.46, w * 0.46));
@@ -1500,8 +1491,8 @@
       return true;
     }
     if (cityOn) {
-      if (dir > 0) closeCity();
-      else if (map) map.zoomIn();
+      if (dir>0 && !radarExpanded && !routeLayer) closeCity();
+      else if (map) {manualStreetView();map.setZoom(map.getZoom()+(dir>0?-1:1));}
       return true;
     }
     var next = Math.max(0, Math.min(4, tierI + (dir > 0 ? -1 : 1)));
@@ -1911,11 +1902,23 @@
   function applyMapBrightness() {
     document.documentElement.style.setProperty("--map-brightness", mapBrightness + "%");
   }
+  var streetMinZoom=12, routeMinZoom=2;
+  function syncStreetZoom() {
+    if (!map || !cityOn) return;
+    var limit=radarExpanded || routeLayer ? routeMinZoom : streetMinZoom;
+    if (map.getMinZoom()===limit) return;
+    fittingRoute=true;
+    try {map.setMinZoom(limit);} finally {fittingRoute=false;}
+  }
+  function manualStreetView() {
+    routeFreeZoom=true;
+    setGpsFollowing(false);
+  }
   function setStreetLayer() {
     if (!map) return;
     if (streetLayer) return;
     streetLayer = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-      maxZoom: 19, minZoom: 12,
+      maxZoom:19,minZoom:routeMinZoom,
       attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
     }).addTo(map);
   }
@@ -1934,15 +1937,17 @@
     fly = null;
     el.classList.add("on");
     if (!map) {
-      map = L.map(el, { zoomControl: false, attributionControl: true, minZoom: 12, maxZoom: 19, scrollWheelZoom: true }).setView([pt.lat, pt.lng], 16);
+      map = L.map(el, { zoomControl: false, attributionControl: true, minZoom:streetMinZoom,maxZoom:19,scrollWheelZoom:true }).setView([pt.lat, pt.lng], 16);
       setStreetLayer();
-      el.addEventListener("touchstart",e=>{
-        if(e.touches.length>=2) {routeFreeZoom=true;setGpsFollowing(false);}
-      },{passive:true});
-      map.on("dragstart",()=>setGpsFollowing(false));
+      el.addEventListener("touchstart",e=>{if (e.touches.length>=2) manualStreetView();},{passive:true,capture:true});
+      el.addEventListener("dblclick",manualStreetView,true);
+      el.addEventListener("keydown",event=>{
+        if (["ArrowLeft","ArrowRight","ArrowUp","ArrowDown","+","-","="].includes(event.key)) manualStreetView();
+      },true);
+      map.on("dragstart boxzoomstart",manualStreetView);
       map.on("click", function (e) {
         if (pickingDestination) { nameDestination(e.latlng); return; }
-        if (chooseWorkspacePoint(e.latlng)) return;
+        if (chooseWorkspacePoint(e.latlng) || radarSelectedLine) return;
         resetMapDrawer();
         setDrawerHeight(collapsedDrawerH());
       });
@@ -1955,11 +1960,11 @@
         queueTaskAreaRefresh();
       });
       map.on("zoomend", function () {
-        if (cityOn && !fittingRoute && map.getZoom() <= map.getMinZoom()) closeCity();
+        if (cityOn && !fittingRoute && !radarExpanded && !routeLayer && map.getZoom()<=streetMinZoom) closeCity();
       });
       el.addEventListener("wheel", function (e) {
         if (!e.deltaY) return;
-        setGpsFollowing(false);
+        manualStreetView();
         wheelAt = performance.now();
         wheelDirection = Math.sign(e.deltaY);
         wheelStepped = true;
@@ -1991,9 +1996,9 @@
         if (holdPt && Math.hypot(e.clientX - holdPt.clientX, e.clientY - holdPt.clientY) > 12) cancelHold();
       });
     } else {
-      try { map.setMinZoom(12); } catch (e) {}
-      map.setView([pt.lat, pt.lng], Math.max(14, map.getZoom() || 16));
+      map.setView([pt.lat,pt.lng],Math.max(14,map.getZoom() || 16),{animate:false});
     }
+    syncStreetZoom();
     paintCurrentLocation();
     paintShopsOnMap();
     paintActorsOnMap();
@@ -2002,7 +2007,7 @@
     discoverNearby(pt);
     paintCityRadar();
     paintViewBtn();
-    setTimeout(function () { if (map) map.invalidateSize(); paintCityRadar(); }, 80);
+    setTimeout(function () { if (map && cityOn) map.invalidateSize({animate:false,pan:false}); paintCityRadar(); }, 80);
   }
   function mapLocationPin(layer, click) {
     return L.marker([here.lat,here.lng],{
@@ -2971,7 +2976,7 @@
       slider.value=level;
     }
     paint();
-    button.onclick=()=>toggleQuickSlider("sn-sound","sn-volume-panel");
+    bindQuickSlider("sn-sound","sn-volume-panel");
     slider.oninput=function() {
       sound.master=Number(slider.value);
       sound.enabled=sound.master>0;
@@ -3388,7 +3393,6 @@
     var from = job && (job.vendor || job.from);
     var to = job && (job.drop || job.to);
     if (!from || !to || ![from.lat,from.lng,to.lat,to.lng].every(n=>Number.isFinite(Number(n)))) return;
-    routeFreeZoom=false;
     if (!cityOn) openCity(from);
     if (!map) return;
     var row = trackedOrders.find(row=>row.id===job.id) || job;
@@ -3607,9 +3611,9 @@
     fitPendingDrawer($("active-offer-body"));
   }
   function offerDrawerH() {
-    return Math.max(collapsedDrawerH(), Math.min(maxDrawerH(), Math.round(window.innerHeight * (2 / 3))));
+    return Math.max(collapsedDrawerH(), Math.min(maxDrawerH(), Math.round(visibleHeight() * (2 / 3))));
   }
-  function collapsedDrawerH() { return 64; }
+  function collapsedDrawerH() { return drawerMinH; }
 
   function openSupport() {
     if (checkoutAccount()) workspace.supportDesk();
@@ -3803,48 +3807,22 @@
   }
   var fittingRoute = false;
   var routeFreeZoom=false;
+  function fitStreetBounds(bounds,maxZoom) {
+    if (!cityOn || !map || !bounds.isValid()) return;
+    var frame=map.getContainer().getBoundingClientRect();
+    var top=Math.max(16,Math.round($("top").getBoundingClientRect().bottom-frame.top+12));
+    var bottom=Math.max(16,Math.round(frame.bottom-$("drawer").getBoundingClientRect().top+14));
+    if (top+bottom>=frame.height-24) return;
+    fittingRoute=true;
+    try {
+      map.stop().fitBounds(bounds,{paddingTopLeft:[24,top],paddingBottomRight:[24,bottom],maxZoom,animate:false});
+    } finally {fittingRoute=false;}
+  }
   function fitOfferRoute() {
-    if(routeFreeZoom || gpsDriving || mapSpaceView || $("sn-gps-controls"))return;
-    if (!map || typeof L === "undefined") return;
-    var topEl = visRect($("top"));
-    var drawer = visRect($("drawer"));
-    var top = 56, bot = 80, side = 20;
-    if (topEl) top = Math.max(top, Math.round(topEl.bottom + 10));
-    if (drawer) bot = Math.max(bot, Math.round(window.innerHeight - drawer.top + 12));
-    else bot = Math.max(bot, Math.round(drawerH || 70) + 16);
-    if (top + bot >= window.innerHeight - 24) return;
-    var pts = [];
-    try {
-      if (routeLayer && routeLayer.getLatLngs) {
-        var ll = routeLayer.getLatLngs();
-        (Array.isArray(ll[0]) ? ll : [ll]).forEach(function (ring) {
-          (ring || []).forEach(function (p) { if (p && isFinite(p.lat)) pts.push([p.lat, p.lng]); });
-        });
-      }
-    } catch (e) {}
-    if (!pts.length && here && isFinite(here.lat) && isFinite(here.lng)) pts.push([here.lat, here.lng]);
-    if (!routeLayer && vendor && isFinite(vendor.lat)) pts.push([vendor.lat, vendor.lng]);
-    if (!routeLayer && drop && isFinite(drop.lat)) pts.push([drop.lat, drop.lng]);
-    try {
-      if (driverMark && driverMark.getLatLng) {
-        var dl = driverMark.getLatLng();
-        if (dl && isFinite(dl.lat)) pts.push([dl.lat, dl.lng]);
-      }
-    } catch (e3) {}
-    if (pts.length < 1) return;
-    try {
-      fittingRoute = true;
-      var bounds = L.latLngBounds(pts);
-      map.fitBounds(bounds, {
-        paddingTopLeft: [side, top],
-        paddingBottomRight: [side, bot],
-        maxZoom: 16,
-        animate: false
-      });
-      if (typeof map.invalidateSize === "function") map.invalidateSize({ animate: false });
-    } finally {
-      fittingRoute = false;
-    }
+    if (routeFreeZoom || gpsDriving || radarExpanded || mapSpaceView || $("sn-gps-controls") || !routeLayer) return;
+    var bounds=L.latLngBounds([]).extend(routeLayer.getBounds());
+    if (driverMark) bounds.extend(driverMark.getLatLng());
+    fitStreetBounds(bounds,16);
   }
   function openSheet(title, html) {
     closeResourceMonitor();
@@ -5978,7 +5956,7 @@
         clearOfferCountdown(); pendingOffer=null; offerActiveId=job.id;
         if (keepSelection) hiddenOfferId=job.id;
         paintActiveOfferCard(job,assignment.state);
-        if (!keepSelection && (!cityOn || orderRouteId!==job.id || !dispatchView.startsWith(phase))) drawAcceptedRoute(job);
+        if (!keepSelection && !radarExpanded && (!cityOn || orderRouteId!==job.id || !dispatchView.startsWith(phase))) drawAcceptedRoute(job);
       }
       dispatchView=key;
       updateDeliveryAttention();
@@ -6407,12 +6385,9 @@
     routeRevision++;
     orderRouteId = null;
     clearOrderMapMarks();
-    if (routeLayer && map) {
-      map.removeLayer(routeLayer);
-      fittingRoute = true;
-      try { map.setMinZoom(12); } finally { fittingRoute = false; }
-    }
-    routeLayer = null;
+    if (routeLayer && map) map.removeLayer(routeLayer);
+    routeLayer=null;
+    syncStreetZoom();
   }
   var routeOptions = { signals: "Avoid traffic lights", highways: "Avoid highways", major: "Avoid major streets" };
   function routePreferences() {
@@ -6439,13 +6414,14 @@
   function drawRoute(from, to, driver, orderId) {
     if (!map || typeof L === "undefined") return;
     clearRoute();
-    orderRouteId = orderId ? String(orderId) : null;
-    map.setMinZoom(2);
+    routeFreeZoom=false;
+    orderRouteId=orderId ? String(orderId) : null;
     var revision = routeRevision;
     var stops = driver && [driver.lat,driver.lng].every(Number.isFinite) ? [driver, from, to] : [from, to];
     routeLayer = L.polyline(stops.map(function (p) { return [p.lat, p.lng]; }), {
       className: "sn-route-line", color: "#79dfff", weight: 5, opacity: 0.95, dashArray: "6 5", bubblingMouseEvents:false
     }).addTo(map);
+    syncStreetZoom();
     if (!orderId) clearDriverMark();
     if (orderId) routeLayer.on("click",e=>{if (!chooseWorkspacePoint(e.latlng)) openTrackedOrder(orderId,null,true);});
     fitOfferRoute();
@@ -7112,18 +7088,27 @@
     window.addEventListener("spacenet:signed-out",()=>{if (!dialog.hidden) loadFleetEarnings();});
     if (new URLSearchParams(location.search).get("fleet")==="1") button.click();
   }
+  var visualViewportTop=0, visualViewportBottom=0, viewportLayoutKey="";
+  function visibleHeight() { return window.visualViewport?.height || window.innerHeight; }
+  function resizeMapViewport() {
+    var top=Math.max(0,Math.round(window.visualViewport?.offsetTop || 0));
+    var bottom=Math.max(0,Math.round(innerHeight-visibleHeight()-top));
+    var key=[innerWidth,innerHeight,top,bottom].join(":");
+    if (key===viewportLayoutKey) return;
+    viewportLayoutKey=key;
+    visualViewportTop=top;
+    visualViewportBottom=bottom;
+    var root=document.documentElement;
+    root.style.setProperty("--viewport-top",top+"px");
+    root.style.setProperty("--viewport-bottom",bottom+"px");
+    var wasCollapsed=drawerH<=collapsedDrawerH()+8;
+    drawerMinH=Math.ceil(parseFloat(getComputedStyle($("drawer")).minHeight)) || 75;
+    setDrawerHeight(wasCollapsed?collapsedDrawerH():drawerH);
+    if (regionLevel && regionMap) regionMap.invalidateSize({animate:false,pan:false});
+  }
   function layoutChrome() {
-    var W = window.innerWidth, H = window.innerHeight, pad = 10;
-    /* Push chrome apart: measure blockers, never stack. */
-    var gps = $("gps");
-    var lift = Math.max(70, Number(String(getComputedStyle(document.documentElement).getPropertyValue("--drawer-h")).replace("px", "")) || drawerH || 70);
-    document.documentElement.style.setProperty("--drawer-h", lift + "px");
-    if (gps) {
-      gps.style.setProperty("right", "var(--safe-r)", "important");
-      gps.style.setProperty("left", "auto", "important");
-      gps.style.setProperty("top", "auto", "important");
-      gps.style.setProperty("bottom", "calc(var(--safe-b) + var(--drawer-h) + var(--gap, 8px))", "important");
-    }
+    var W=window.innerWidth, H=window.innerHeight-visualViewportBottom, pad=10;
+    var gps=$("gps"), lift=drawerH;
     var money = $("sn-money");
     var powerBtn = $("sn-power"), soundBtn = $("sn-sound"), supportBtn = $("sn-support"), burgerBtn = $("sn-burger");
     var rowGap = 8;
@@ -7276,13 +7261,13 @@
     layoutKey = key;
     layoutChrome();
   }
-  var drawerH = collapsedDrawerH();
+  var drawerMinH=75, drawerH=drawerMinH;
   var drawerDrag = null;
   var cancelDrawerCoast;
   var cityRadarRange = null, cityRadarCenter = null;
-  function maxDrawerH() { return Math.max(collapsedDrawerH(), window.innerHeight - 64); }
+  function maxDrawerH() { return Math.max(collapsedDrawerH(), Math.floor(visibleHeight() - 64)); }
   function fitPendingDrawer(content) {
-    var limit=Math.max(collapsedDrawerH(),Math.min(390,Math.floor(innerHeight*.48)));
+    var limit=Math.max(collapsedDrawerH(),Math.min(390,Math.floor(visibleHeight()*.48)));
     setDrawerHeight(limit);
     var chrome=0;
     for (var id of ["cli-drag","handle","search","sn-delivery-attention","sn-order-guidance","sn-system-notice"]) {
@@ -7301,7 +7286,6 @@
     var minH = collapsedDrawerH();
     var maxH = maxDrawerH();
     drawerH = Math.max(minH, Math.min(maxH, Math.round(h)));
-    d.style.height = drawerH + "px";
     document.documentElement.style.setProperty("--drawer-h", drawerH + "px");
     var open = drawerH > minH + 8;
     if (!open && newsSelection && newsPlayerReady) newsPlayer.pauseVideo();
@@ -7311,10 +7295,10 @@
     $("sn-radar").setAttribute("aria-expanded",String(open && radarExpanded));
     layoutChrome();
     if (dragging) return;
-    if (map && typeof map.invalidateSize === "function") {
-      try { map.invalidateSize({ animate: false }); } catch (e) {}
-    }
-    if (routeLayer) fitOfferRoute();
+    if (!cityOn || !map) return;
+    map.invalidateSize({animate:false,pan:false});
+    if (radarSelectedBounds && !routeFreeZoom) fitStreetBounds(radarSelectedBounds,17);
+    else if (routeLayer) fitOfferRoute();
   }
   function escHtml(t) {
     return String(t == null ? "" : t).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -8547,7 +8531,7 @@
       Math.cos(a.lat*rad)*Math.sin(b.lat*rad)-Math.sin(a.lat*rad)*Math.cos(b.lat*rad)*Math.cos(delta))/rad)%360;
   }
   var radarTasksRequest=0, radarScopeRequest=0, radarDashboard=null, radarReturn=null;
-  var radarTaskRows=new Map(), radarMapRows=[], radarMapPins=[], radarMapLines=[], radarMapLayer=null, radarSelectedLine=null;
+  var radarTaskRows=new Map(), radarMapRows=[], radarMapPins=[], radarMapLines=[], radarMapLayer=null, radarSelectedLine=null, radarSelectedBounds=null;
   var radarTaskKinds={delivery:"Delivery",order:"Order",booking:"Booking",space_booking:"Map-space booking",sale:"Counter sale"};
   var radarGroups={
     tasks:{ label:"Tasks", kind:"Task type", options:radarTaskKinds,
@@ -8647,7 +8631,7 @@
         intro=false;
         settleTier(2,result.map_rows[0],true);
       } else if (refit && db.scope.level==="city" && cityOn && radarMapPins.length) {
-        radarFitCity(L.latLngBounds(radarMapPins.map(pin=>pin.point)),16);
+        fitStreetBounds(L.latLngBounds(radarMapPins.map(pin=>pin.point)),16);
       }
     }
     if (state.state!==null) {
@@ -8784,6 +8768,7 @@
     radarMapLayer?.remove();
     radarMapLayer=null;
     radarSelectedLine=null;
+    radarSelectedBounds=null;
     var active=cityOn ? map : regionLevel ? regionMap : null;
     if (!active || !(radarMapPins.length || radarMapLines.length)) return;
     radarMapLayer=L.layerGroup().addTo(active);
@@ -8835,16 +8820,11 @@
     if (best) radarOpenPin(best);
     return !!best;
   }
-  function radarFitCity(bounds, maxZoom) {
-    fittingRoute=true;
-    try {
-      map.fitBounds(bounds,{paddingTopLeft:[24,$("top").getBoundingClientRect().bottom+18],
-        paddingBottomRight:[24,Math.min(drawerH+24,innerHeight-126)],maxZoom,animate:false});
-    } finally {fittingRoute=false;}
-  }
   function radarFocusRecord(row, useRoads) {
     if (!radarHasPoint(row)) return;
     setGpsFollowing(false);
+    gpsSeq++;
+    routeFreeZoom=false;
     if (!cityOn) openCity(row);
     var line=radarMapLines.find(candidate=>candidate.key===radarRecordKey(row));
     radarPaintMap();
@@ -8852,19 +8832,31 @@
     var selected=L.polyline(line.points,{color:"#b9edff",weight:5,dashArray:"6 5",className:"radar-selected-route",
       bubblingMouseEvents:false}).addTo(radarMapLayer);
     radarSelectedLine=selected;
-    var fit=()=>radarFitCity(selected.getBounds(),17);
-    fit();
+    var stops=L.latLngBounds(line.points);
+    radarSelectedBounds=stops;
+    if ($("drawer").getBoundingClientRect().top-$("top").getBoundingClientRect().bottom<Math.min(160,visibleHeight()*.27)) {
+      setDrawerHeight(Math.min(drawerH,offerDrawerH(),Math.round(visibleHeight()*.56)));
+    } else fitStreetBounds(stops,17);
     if (!useRoads) return;
     var coordinates=line.points.map(p=>p.lng+","+p.lat).join(";");
     fetchJson("https://router.project-osrm.org/route/v1/driving/"+coordinates+"?overview=simplified&geometries=geojson",
       {signal:AbortSignal.timeout(5500)}).then(data=>{
       if (radarSelectedLine!==selected) return;
       var points=data?.routes?.[0]?.geometry?.coordinates;
-      if (points?.length>1) {
-        selected.setLatLngs(points.map(([lng,lat])=>[lat,lng]));
-        selected.setStyle({dashArray:null});fit();
-      }
+      if (!Array.isArray(points) || points.length<2 ||
+          !points.every(point=>Array.isArray(point) && Number.isFinite(point[0]) && Number.isFinite(point[1]))) return;
+      selected.setLatLngs(points.map(([lng,lat])=>[lat,lng]));
+      selected.setStyle({dashArray:null});
+      radarSelectedBounds=L.latLngBounds([]).extend(selected.getBounds()).extend(stops);
+      if (!routeFreeZoom) fitStreetBounds(radarSelectedBounds,17);
     });
+  }
+  function scrollRadarRecord(panel) {
+    var scroll=$("drawer-tools"), windowRect=scroll.getBoundingClientRect(), record=panel.getBoundingClientRect();
+    var header=$("radar-section").firstElementChild.offsetHeight;
+    if (record.top<windowRect.top+header || record.bottom>windowRect.bottom) {
+      scroll.scrollTop+=record.top-windowRect.top-header-6;
+    }
   }
   function radarOpenPin(pin) {
     if (pin.keys.length===1) {radarOpenRecord(pin.keys[0]);return;}
@@ -8877,7 +8869,7 @@
       '<div class="radar-pin-results">'+records.map(radarRowMarkup).join("")+'</div>';
     if (!cityOn && radarHasPoint(pin.point)) {openCity(pin.point);radarPaintMap();}
     centerStreetMap(pin.point,17);
-    panel.scrollIntoView({block:"nearest"});
+    scrollRadarRecord(panel);
   }
   async function radarOpenRecord(key) {
     var mapped=radarMapRows.find(item=>radarRecordKey(item)===key);
@@ -8906,7 +8898,7 @@
       (row.kind==="delivery" || (row.shop_ref && group==="vendors" && row.state==="listed") ?
         '<button class="sheet-go" type="button" data-radar-open="'+escHtml(key)+'">'+(group==="vendors"?"Open storefront":"Open delivery actions")+'</button>':"");
     radarFocusRecord(row,true);
-    panel.scrollIntoView({block:"nearest"});
+    scrollRadarRecord(panel);
   }
   async function radarOpenActions(key, button) {
     var row=radarTaskRows.get(key);
@@ -9037,6 +9029,7 @@
     radarHeading=null;
     $("radar-section").hidden=true;
     $("sn-radar").setAttribute("aria-expanded","false");
+    syncStreetZoom();
     clearCityRadar();
     paintFleetVisibility();
     refreshFleetMap();
@@ -9096,6 +9089,7 @@
       categories:[],filters:Object.fromEntries(Object.keys(radarGroups).map(section=>[section,
         {state:null,kind:"",query:"",sort:section==="tasks"?"newest":"name"}]))};
     radarExpanded=true;
+    syncStreetZoom();
     var session=++radarSession;
     showRadarDetection(null);
     $("radar-section").hidden=false;
@@ -9145,7 +9139,7 @@
   function bindChrome() {
     applyMapBrightness();
     syncHomeControls();
-    $("sn-brightness").onclick=()=>toggleQuickSlider("sn-brightness","sn-brightness-panel");
+    bindQuickSlider("sn-brightness","sn-brightness-panel");
     document.addEventListener("input",function(e){
       if(e.target.id!=="map-brightness")return;
       mapBrightness = Number(e.target.value);
@@ -9210,9 +9204,10 @@
         if (f) say("Got " + f.name + " · Grok reads after LOGIN.");
       });
     }
-    layoutChrome();
-    window.addEventListener("resize", layoutChrome);
-    if (window.visualViewport) visualViewport.addEventListener("resize", layoutChrome);
+    resizeMapViewport();
+    window.addEventListener("resize",resizeMapViewport);
+    window.visualViewport?.addEventListener("resize",resizeMapViewport);
+    window.visualViewport?.addEventListener("scroll",resizeMapViewport);
     var aBtn = $("sn-brand-a"), sBtn = $("sn-brand-s");
     if (aBtn && !aBtn.__sn) {
       aBtn.__sn = true;
@@ -10627,22 +10622,52 @@
     [["sn-brightness","sn-brightness-panel"],["sn-sound","sn-volume-panel"]].forEach(([id,panelId])=>{
       var anchor=$(id).getBoundingClientRect(), panel=$(panelId);
       if (panel.hidden) return;
-      var lower=$(id==="sn-sound"?"sn-me":"gps");
-      var bottom=Math.min(window.innerHeight-drawerH-10, lower.getBoundingClientRect().top-7);
-      var height=bottom-(anchor.bottom+5);
+      var lower=visRect($(id==="sn-sound"?"sn-me":"gps"));
+      var top=Math.round(anchor.bottom+5), minimum=62;
+      var bottom=Math.min($("drawer").getBoundingClientRect().top-7,lower?lower.top-7:Infinity);
+      var height=Math.min(Math.max(minimum,bottom-top),window.innerHeight-visualViewportBottom-top-8);
       panel.style.left=Math.round(anchor.left)+"px";
-      panel.style.top=Math.round(anchor.bottom+5)+"px";
-      panel.style.height=Math.max(55,height)+"px";
-      panel.classList.toggle("rail-no-room",height<55);
+      panel.style.top=top+"px";
+      panel.style.height=Math.max(0,height)+"px";
+      panel.classList.toggle("rail-no-room",height<minimum);
     });
   }
-  function toggleQuickSlider(id,panelId) {
-    var panel=$(panelId), open=panel.hidden;
-    [["sn-brightness","sn-brightness-panel"],["sn-sound","sn-volume-panel"]].forEach(([other,panelName])=>{
-      $(panelName).hidden=panelName!==panelId || !open;
-      $(other).setAttribute("aria-expanded",String(panelName===panelId && open));
+  function bindQuickSlider(id,panelId) {
+    var button=$(id), panel=$(panelId), timer, pointer=null;
+    function close() {
+      clearTimeout(timer);
+      pointer=null;
+      panel.hidden=true;
+      button.setAttribute("aria-expanded","false");
+      if (panel.contains(document.activeElement)) button.focus({preventScroll:true});
+    }
+    function arm() {
+      clearTimeout(timer);
+      if (!panel.hidden && pointer===null) timer=setTimeout(close,3000);
+    }
+    button.onclick=()=>{
+      if (!panel.hidden) {close();return;}
+      panel.hidden=false;
+      button.setAttribute("aria-expanded","true");
+      layoutQuickSliders();
+      arm();
+    };
+    panel.addEventListener("input",arm);
+    panel.addEventListener("keydown",event=>{
+      if (event.key==="Escape") close();
+      else arm();
     });
-    layoutQuickSliders();
+    panel.addEventListener("pointerdown",event=>{
+      pointer=event.pointerId;
+      clearTimeout(timer);
+    });
+    function endPointer(event) {
+      if (event.pointerId!==pointer) return;
+      pointer=null;
+      arm();
+    }
+    window.addEventListener("pointerup",endPointer);
+    window.addEventListener("pointercancel",endPointer);
   }
 
   var fleetPinAccount="", fleetPinPreferences={}, fleetMapMarkers=new Map(), fleetFetchBusy=false;
@@ -10832,7 +10857,7 @@
     finishPayPalReturn();
     refreshStartupShell();
     findClaimMatches(false);
-    window.__SN_4504 = true;
+    window.__SN_4505 = true;
     window.SN = {
       talk: talk, say: say, cam: cam,
       getMap: function () { return map; },

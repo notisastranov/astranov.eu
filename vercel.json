@@ -8,8 +8,8 @@
       "headers": [
         {"key": "Cache-Control", "value": "no-store, no-cache, must-revalidate"},
         {"key": "Pragma", "value": "no-cache"},
-        {"key": "X-Astranov-Build", "value": "4504"},
-        {"key": "X-Astranov-Ship", "value": "4504-radar-dashboard"}
+        {"key": "X-Astranov-Build", "value": "4505"},
+        {"key": "X-Astranov-Ship", "value": "4505-map-viewport"}
       ]
     },
     {
@@ -17,8 +17,8 @@
       "headers": [
         {"key": "Cache-Control", "value": "no-store, no-cache, must-revalidate"},
         {"key": "Pragma", "value": "no-cache"},
-        {"key": "X-Astranov-Build", "value": "4504"},
-        {"key": "X-Astranov-Ship", "value": "4504-radar-dashboard"}
+        {"key": "X-Astranov-Build", "value": "4505"},
+        {"key": "X-Astranov-Ship", "value": "4505-map-viewport"}
       ]
     },
     {
