@@ -4,13 +4,13 @@
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no"/>
 <title>Astranov SpaceNet</title>
-<meta name="astranov-build" content="4504"/>
+<meta name="astranov-build" content="4505"/>
 <meta name="theme-color" content="#02040a"/>
 <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate"/>
 <link rel="manifest" href="/manifest.webmanifest"/>
 <link rel="apple-touch-icon" href="/apple-touch-icon.png"/>
 <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png"/>
-<link rel="stylesheet" href="/js/vendor/leaflet.css?v=4504"/>
+<link rel="stylesheet" href="/js/vendor/leaflet.css?v=4505"/>
 <style>
 :root{
   --bg:#02040a; --fg:#e8fbff; --muted:#8ec8d8; --accent:#4df0ff;
@@ -18,25 +18,29 @@
   --safe-b:max(6px, env(safe-area-inset-bottom));
   --safe-l:max(10px, env(safe-area-inset-left));
   --safe-r:max(10px, env(safe-area-inset-right));
-  --drawer-h:64px;
+  --viewport-top:0px;
+  --viewport-bottom:0px;
+  --drawer-closed-h:calc(69px + var(--safe-b));
+  --drawer-h:var(--drawer-closed-h);
+  --map-button-bottom:calc(var(--viewport-bottom) + var(--drawer-h) + var(--gap));
   --sheet-h:0px;
+  --top-widget-h:50px;
   --top-row:54px;
   --search-h:34px;
   --ctrl:36px;
   --gap:8px;
-  --profile-control-left:calc(var(--safe-l) + var(--ctrl) + var(--gap));
   --map-brightness:100%;
 }
 html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font-family:system-ui,sans-serif;overflow:hidden}
-#city{position:fixed;inset:0;background:var(--bg);z-index:0}
-#city{display:none;z-index:2}
+#city,#region-map{position:fixed;inset:var(--viewport-top) 0 var(--viewport-bottom);z-index:2}
+#city{display:none;background:var(--bg)}
 #city.on{display:block}
 #g{position:fixed;inset:0;width:100%;height:100%;background:#02040a;z-index:1;touch-action:none;filter:brightness(var(--map-brightness))}
 button,input{font-family:inherit}
 button{cursor:pointer}
 
 #top{
-  position:fixed;z-index:50;top:0;left:0;right:0;
+  position:fixed;z-index:50;top:var(--viewport-top);left:0;right:0;
   height:calc(var(--safe-t) + var(--top-row));
   display:grid;grid-template-columns:minmax(0,1fr) max-content minmax(0,1fr);align-items:center;gap:4px;
   padding:0 max(var(--safe-l),var(--safe-r)) 2px;pointer-events:none;box-sizing:border-box;
@@ -54,9 +58,11 @@ button{cursor:pointer}
 }
 #logo{
   justify-self:center;border:1px solid rgba(77,240,255,.45);border-radius:10px;background:#000;color:#4df0ff;
-  font:800 12px/1 system-ui;letter-spacing:.12em;padding:8px 6px;white-space:nowrap;
+  box-sizing:border-box;height:var(--top-widget-h);display:grid;align-content:center;justify-items:center;gap:4px;
+  font:800 12px/1 system-ui;letter-spacing:.12em;padding:0 6px;white-space:nowrap;
   text-shadow:none;
 }
+#logo span:last-child{font-size:11px;letter-spacing:.04em}
 #sn-money{
   min-width:var(--ctrl);height:var(--ctrl);border-radius:10px;border:1px solid rgba(77,240,255,.7);
   background:rgba(4,16,28,.94);color:#4df0ff;display:inline-flex;flex-direction:row;
@@ -174,7 +180,7 @@ body.delivery-flash::after{content:"";position:fixed;inset:0;z-index:85;pointer-
   pointer-events:auto;touch-action:manipulation;
 }
 #q{
-  flex:1;min-width:0;height:var(--search-h);border-radius:10px;border:1px solid #4ca8ff;
+  flex:1;min-width:0;height:var(--search-h);box-sizing:border-box;border-radius:10px;border:1px solid #4ca8ff;
   box-shadow:0 0 8px rgba(52,145,255,.55),inset 0 0 5px rgba(52,145,255,.2);
   background:rgba(4,14,28,.92);color:var(--fg);padding:0 10px;font-size:14px;outline:none;
 }
@@ -188,7 +194,7 @@ body.delivery-flash::after{content:"";position:fixed;inset:0;z-index:85;pointer-
 .sn-ai-status{margin:0 0 8px;color:var(--muted);font-size:12px}
 
 .radar-face{position:relative;overflow:hidden;border:1px solid #387382;border-radius:50%;background:#061626;box-shadow:inset 0 0 12px #4df0ff27}
-#sn-radar{flex:1 1 0;min-width:var(--ctrl);height:var(--ctrl);padding:0;border-radius:10px}
+#sn-radar{flex:1 1 0;min-width:var(--ctrl);height:var(--top-widget-h);padding:0;border-radius:10px}
 #sn-radar[aria-expanded="true"]{border-color:#88eeff;box-shadow:0 0 12px #4df0ff55}
 #radar-section{padding:8px 12px calc(14px + var(--safe-b));max-width:680px;margin:auto}
 #radar-section header{align-items:center;margin-bottom:8px}
@@ -230,7 +236,7 @@ body.delivery-flash::after{content:"";position:fixed;inset:0;z-index:85;pointer-
 #drawer-tools{overflow:auto;flex:0 1 auto;max-height:60%;min-height:0}
 #drawer-tools:has(>section[hidden]+section[hidden]),#drawer:not(.open) #drawer-tools{display:none}
 #drawer-tools header{display:flex;justify-content:space-between}
-#region-map{position:fixed;inset:0;z-index:2;background:#102335}
+#region-map{background:#102335}
 #drawer-tools #sn-resource-dialog{width:100%}
 #drawer:has(#sn-resource-dialog:not([hidden])) #sheet{display:none}
 #drawer:has(#sn-resource-dialog:not([hidden])) #drawer-tools{flex:1 1 auto;max-height:none}
@@ -263,8 +269,8 @@ body.delivery-flash::after{content:"";position:fixed;inset:0;z-index:85;pointer-
 
 #sn-me{
   position:fixed!important;z-index:52!important;
-  left:var(--profile-control-left)!important;right:auto!important;top:auto!important;
-  bottom:calc(var(--safe-b) + var(--drawer-h) + var(--gap))!important;
+  left:var(--safe-l)!important;right:auto!important;top:auto!important;
+  bottom:var(--map-button-bottom)!important;
   width:var(--ctrl)!important;height:var(--ctrl)!important;padding:0!important;border-radius:999px!important;
   border:1px solid rgba(77,240,255,.7)!important;background:rgba(4,16,28,.94)!important;
   color:#4df0ff!important;display:flex!important;align-items:center;justify-content:center;
@@ -274,7 +280,7 @@ body.delivery-flash::after{content:"";position:fixed;inset:0;z-index:85;pointer-
 #gps{
   position:fixed!important;z-index:52!important;
   right:var(--safe-r)!important;left:auto!important;top:auto!important;
-  bottom:calc(var(--safe-b) + var(--drawer-h) + var(--gap))!important;
+  bottom:var(--map-button-bottom)!important;
   width:var(--ctrl);height:var(--ctrl);border-radius:10px;border:1px solid rgba(77,240,255,.7);
   display:grid;place-items:center;background:rgba(4,16,28,.94);color:#65ccff;
   box-shadow:0 0 6px rgba(77,240,255,.16);padding:0;
@@ -316,8 +322,8 @@ body.drawer-covers-map-controls :is(#gps,#sn-me){visibility:hidden}
 
 /* Drawer: drag pill + search/mic header + scrollable sheet */
 #drawer{
-  position:fixed;z-index:45;left:0;right:0;bottom:0;
-  height:var(--drawer-h);
+  position:fixed;z-index:45;left:0;right:0;bottom:var(--viewport-bottom);
+  height:var(--drawer-h);min-height:var(--drawer-closed-h);box-sizing:border-box;padding-bottom:var(--safe-b);
   display:flex;flex-direction:column;
   background:rgba(4,14,28,.82);border-top:1px solid rgba(77,240,255,.28);
   box-shadow:0 -6px 18px rgba(0,0,0,.35);touch-action:pan-x;
@@ -461,7 +467,7 @@ textarea.field,#sn-support-matter{min-height:88px}
 .test-times{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .test-times input{min-width:0}
 #sn-resources{
-  justify-self:stretch;min-width:0;width:100%;box-sizing:border-box;height:50px;background:#04101c;
+  justify-self:stretch;min-width:0;width:100%;box-sizing:border-box;height:var(--top-widget-h);background:#04101c;
   border:1px solid rgba(77,240,255,.55);border-radius:7px;padding:1px 2px;display:grid;
   grid-template-columns:max-content minmax(0,1fr);grid-template-rows:minmax(0,1fr);align-items:stretch;gap:3px;overflow:hidden;
 }
@@ -638,7 +644,7 @@ textarea.field,#sn-support-matter{min-height:88px}
 .home-build b{color:#e8fbff}
 .home-brightness-label{display:flex;align-items:center;justify-content:space-between;gap:12px;color:#e8fbff;font-weight:700}
 #brightness-value{color:#9ad7e8;font-variant-numeric:tabular-nums}
-#map-brightness{display:block;width:100%;min-height:48px;margin:0;accent-color:#4df0ff;cursor:pointer;touch-action:none}
+.sn-rail input[type=range]{margin:0;cursor:pointer}
 .home-update-button{display:block;width:100%;min-height:56px;margin-top:12px;border:1px solid #a0f8ff;border-radius:12px;background:#103f55;color:#efffff;font:800 17px system-ui;box-shadow:0 0 16px rgba(77,240,255,.42),inset 0 0 12px rgba(77,240,255,.18)}
 .home-update-button:hover{background:#16526b}
 .home-update-button:disabled{opacity:.7;cursor:wait}
@@ -676,7 +682,7 @@ textarea.field,#sn-support-matter{min-height:88px}
     <button type="button" id="sn-burger" aria-label="Menu" disabled>☰</button>
     <button type="button" id="sn-resources" aria-label="Device resources" aria-description="Battery, RAM, CPU and network" aria-controls="sn-resource-dialog" aria-expanded="false"><span id="sn-resource-legend" aria-hidden="true"><span>BAT</span><span>RAM</span><span>CPU</span><span>NET</span></span><canvas id="sn-spark" width="100" height="42" aria-hidden="true"></canvas></button>
   </div>
-  <button type="button" id="logo" aria-label="Astranov.eu Home" aria-controls="sheet" aria-expanded="false">ASTRANOV.EU</button>
+  <button type="button" id="logo" aria-label="Astranov.eu Home" aria-controls="sheet" aria-expanded="false"><span>ASTRANOV.EU</span><span>SpaceNet</span></button>
   <div class="top-controls">
     <button id="sn-radar" class="radar-face" type="button" aria-label="Radar" aria-expanded="false" aria-controls="radar-section"><span class="radar-sweep"></span><span id="sn-radar-blips" class="radar-blips"></span></button>
     <button type="button" id="sn-money" class="on" aria-label="Wallet"><span class="tgt">AV€</span></button>
@@ -810,12 +816,12 @@ textarea.field,#sn-support-matter{min-height:88px}
 <div id="toast" role="status"></div>
 <div id="line" role="status"></div>
 
-<script src="/js/vendor/leaflet.js?v=4504"></script>
-<script src="/js/spacenet/partners/types.js?v=4504"></script>
-<script src="/js/spacenet/partners/client.js?v=4504"></script>
-<script src="/js/runtime/assistant.js?v=4504"></script>
-<script src="/js/runtime/map-spaces.js?v=4504"></script>
-<script src="/js/spacenet/app.js?v=4504"></script>
-<script src="/js/spacenet/auth.js?v=4504"></script>
+<script src="/js/vendor/leaflet.js?v=4505"></script>
+<script src="/js/spacenet/partners/types.js?v=4505"></script>
+<script src="/js/spacenet/partners/client.js?v=4505"></script>
+<script src="/js/runtime/assistant.js?v=4505"></script>
+<script src="/js/runtime/map-spaces.js?v=4505"></script>
+<script src="/js/spacenet/app.js?v=4505"></script>
+<script src="/js/spacenet/auth.js?v=4505"></script>
 </body>
 </html>
