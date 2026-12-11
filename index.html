@@ -4,13 +4,13 @@
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no"/>
 <title>Astranov SpaceNet</title>
-<meta name="astranov-build" content="4506"/>
+<meta name="astranov-build" content="4507"/>
 <meta name="theme-color" content="#02040a"/>
 <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate"/>
 <link rel="manifest" href="/manifest.webmanifest"/>
 <link rel="apple-touch-icon" href="/apple-touch-icon.png"/>
 <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png"/>
-<link rel="stylesheet" href="/js/vendor/leaflet.css?v=4506"/>
+<link rel="stylesheet" href="/js/vendor/leaflet.css?v=4507"/>
 <style>
 :root{
   --bg:#02040a; --fg:#e8fbff; --muted:#8ec8d8; --accent:#4df0ff;
@@ -291,6 +291,7 @@ body.delivery-flash::after{content:"";position:fixed;inset:0;z-index:85;pointer-
   display:grid;place-items:center;background:rgba(4,16,28,.94);color:#65ccff;
   box-shadow:0 0 6px rgba(77,240,255,.16);padding:0;
 }
+#gps[data-mode=locate] svg:not([data-gps-icon=locate]),#gps[data-mode=drive] svg:not([data-gps-icon=drive]),#gps[data-mode=globe] svg:not([data-gps-icon=globe]){display:none}
 #gps svg{width:24px;height:24px;filter:drop-shadow(0 0 3px #2c8fff)}
 
 body.drawer-covers-map-controls :is(#gps,#sn-me){visibility:hidden}
@@ -719,9 +720,15 @@ textarea.field,#sn-support-matter{min-height:88px}
 
 
 <button type="button" id="sn-me" aria-label="Login"><span class="ph">IN</span></button>
-<button type="button" id="gps" aria-label="GPS" aria-controls="sheet" title="Find my location">
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" aria-hidden="true">
+<button type="button" id="gps" aria-label="Find my location" aria-controls="sheet" title="Find my location" data-mode="locate">
+  <svg data-gps-icon="locate" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" aria-hidden="true">
     <circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5"/><path d="M12 2v4m0 12v4M2 12h4m12 0h4"/>
+  </svg>
+  <svg data-gps-icon="drive" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true">
+    <path d="M20 4 14 21l-3.1-7.9L3 10z" fill="#225c95"/><path d="m10.9 13.1 4.5-4.5"/>
+  </svg>
+  <svg data-gps-icon="globe" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" aria-hidden="true">
+    <circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/>
   </svg>
 </button>
 <div id="sn-globe-pins" aria-label="Globe places" hidden></div>
@@ -821,12 +828,12 @@ textarea.field,#sn-support-matter{min-height:88px}
 <div id="toast" role="status"></div>
 <div id="line" role="status"></div>
 
-<script src="/js/vendor/leaflet.js?v=4506"></script>
-<script src="/js/spacenet/partners/types.js?v=4506"></script>
-<script src="/js/spacenet/partners/client.js?v=4506"></script>
-<script src="/js/runtime/assistant.js?v=4506"></script>
-<script src="/js/runtime/map-spaces.js?v=4506"></script>
-<script src="/js/spacenet/app.js?v=4506"></script>
-<script src="/js/spacenet/auth.js?v=4506"></script>
+<script src="/js/vendor/leaflet.js?v=4507"></script>
+<script src="/js/spacenet/partners/types.js?v=4507"></script>
+<script src="/js/spacenet/partners/client.js?v=4507"></script>
+<script src="/js/runtime/assistant.js?v=4507"></script>
+<script src="/js/runtime/map-spaces.js?v=4507"></script>
+<script src="/js/spacenet/app.js?v=4507"></script>
+<script src="/js/spacenet/auth.js?v=4507"></script>
 </body>
 </html>

@@ -3,7 +3,9 @@
   if (window.SNAuth) return;
   var SB = "https://lkoatrkhuigdolnjsbie.supabase.co";
   var ANON = "";
-  var authOrigin = SB;
+  var authOrigin=SB;
+  var spaceNet=!!document.getElementById("gps");
+  var refreshCookie=spaceNet?"__Host-sn_spacenet_rt":"sn_rt", authRevision=0;
   function loadCfg(cb) {
     fetch("/api/public-config").then(function (r) { return r.json(); }).then(function (j) {
       if (j && j.sb) SB = j.sb;
@@ -14,10 +16,10 @@
   }
   function read(k, d) { try { var v = localStorage.getItem(k); return v == null ? d : v; } catch (e) { return d; } }
   function write(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
-  function hostOk(h) { return h === "astranov.eu" || (h && h.slice(-13) === ".astranov.eu"); }
-  function setCook(name, value, maxAge) {
+  function hostOk(h) { return h==="astranov.eu" || h?.endsWith(".astranov.eu"); }
+  function setCook(name, value, maxAge, hostOnly) {
     var bits = [name + "=" + encodeURIComponent(value || ""), "path=/", "max-age=" + (maxAge == null ? 2592000 : maxAge), "secure", "samesite=lax"];
-    if (hostOk(location.hostname)) bits.push("domain=.astranov.eu");
+    if (!hostOnly && hostOk(location.hostname)) bits.push("domain=.astranov.eu");
     document.cookie = bits.join("; ");
   }
   function getCook(name) {
@@ -28,14 +30,33 @@
     }
     return "";
   }
-  function remember(j) {
-    if (!j) return;
-    if (j.access_token) { write("sn:access", j.access_token); setCook("sn_at", j.access_token, 2592000); }
-    if (j.refresh_token) setCook("sn_rt", j.refresh_token, 2592000);
+  function saveCredentials(session,share=false) {
+    var previous=read("sn:access","");
+    write("sn:access",session.access_token);
+    if (spaceNet) {
+      setCook(refreshCookie,session.refresh_token,session.refresh_token?2592000:0,true);
+      if (previous && getCook("sn_at")===previous) {
+        setCook("sn_at","",0);
+        setCook("sn_rt","",0);
+      }
+    }
+    if (!spaceNet || share) {
+      setCook("sn_at",session.access_token,2592000);
+      setCook("sn_rt",session.refresh_token,session.refresh_token?2592000:0);
+    }
   }
   function dropQuiet() {
-    write("sn:user", ""); write("sn:access", ""); write("sn:pkce", "");
-    setCook("sn_at", "", 0); setCook("sn_rt", "", 0); setCook("sn_pkce", "", 0);
+    var previous=token();
+    write("sn:user","");write("sn:access","");write("sn:pkce","");write("sn:pending-email","");
+    setCook(refreshCookie,"",0,spaceNet);
+    if (!spaceNet || previous && getCook("sn_at")===previous) {
+      setCook("sn_at","",0);setCook("sn_rt","",0);
+    }
+    setCook("sn_pkce","",0);setCook("sn_back","",0);
+  }
+  function paintSignedOut() {
+    paintMe();
+    window.dispatchEvent(new Event("spacenet:signed-out"));
   }
   function talk(s) { if (window.SN && SN.say) SN.say(s); else { var el = document.getElementById("line"); if (el) el.textContent = s; } }
   function headers(extra) {
@@ -150,12 +171,12 @@
     window.dispatchEvent(new Event("spacenet:signed-in"));
     return row;
   }
-  function user() { try { return JSON.parse(read("sn:user", "null") || "null"); } catch (e) { return null; } }
+  function user() {
+    if (spaceNet && !token()) return null;
+    try {return JSON.parse(read("sn:user","null") || "null");} catch {return null;}
+  }
   function token() {
-    var t = read("sn:access", "");
-    if (!t) t = getCook("sn_at");
-    if (t && !read("sn:access", "")) write("sn:access", t);
-    return t || "";
+    return read("sn:access","") || (!spaceNet?getCook("sn_at"):"");
   }
   function authStatus(message) {
     var status=document.getElementById("sn-auth-status");
@@ -164,22 +185,19 @@
   }
   function google(extra) {
     loadCfg(function () {
-      var dest = "https://astranov.eu/?auth=google";
-      write("sn:auth-back", location.href.split("#")[0]);
-      if (location.hostname !== "astranov.eu") setCook("sn_back", location.href.split("#")[0], 600);
-      var ver = rnd(64);
-      write("sn:pkce", ver);
-      setCook("sn_pkce", ver, 600);
+      var here=location.href.split("#")[0], localCallback=spaceNet && location.hostname==="astranov.eu";
+      if (localCallback) setCook("sn_back","",0);
+      else if (location.hostname!=="astranov.eu") setCook("sn_back",here,600);
+      var ver=rnd(64);
+      write("sn:pkce",ver);
+      setCook("sn_pkce",localCallback?"":ver,localCallback?0:600);
       talk("Opening Google…");
-      var scopes = "email profile";
-      if (extra) scopes += " " + extra;
+      var params=new URLSearchParams({provider:"google",redirect_to:"https://astranov.eu/?auth=google",
+        scopes:extra?"email profile "+extra:"email profile",prompt:"select_account",code_challenge_method:"S256"});
+      if (ANON) params.set("apikey",ANON);
       challenge(ver).then(function (ch) {
-        location.href = authOrigin + "/auth/v1/authorize?provider=google"
-          + "&redirect_to=" + encodeURIComponent(dest)
-          + "&scopes=" + encodeURIComponent(scopes)
-          + "&code_challenge=" + encodeURIComponent(ch)
-          + "&code_challenge_method=S256"
-          + (ANON ? "&apikey=" + encodeURIComponent(ANON) : "");
+        params.set("code_challenge",ch);
+        location.href=authOrigin+"/auth/v1/authorize?"+params;
       }).catch(function () {
         authStatus("Google sign-in could not start. Reload Astranov.eu and try again.");
       });
@@ -193,20 +211,20 @@
   function x() {
     loadCfg(function () {
       var dest = location.origin + "/?auth=x";
-      write("sn:auth-back", location.href.split("#")[0]);
+      try {sessionStorage.setItem("sn:x-pending","yes");} catch {}
       talk("Opening X…");
       location.href = authOrigin + "/auth/v1/authorize?provider=twitter&redirect_to=" + encodeURIComponent(dest)
         + (ANON ? "&apikey=" + encodeURIComponent(ANON) : "");
     });
   }
   function out() {
-    var t = token();
-    write("sn:user", ""); write("sn:access", ""); write("sn:pkce", ""); write("sn:yt", "");
-    setCook("sn_at", "", 0); setCook("sn_rt", "", 0); setCook("sn_pkce", "", 0); setCook("sn_back", "", 0);
-    if (t) fetch(authOrigin + "/auth/v1/logout", { method: "POST", headers: headers({ Authorization: "Bearer " + t }) }).catch(function () {});
-    paintMe();
-    if (window.SN && SN.paintMoney) SN.paintMoney();
-    window.dispatchEvent(new Event("spacenet:signed-out"));
+    var at=token();
+    authRevision++;
+    dropQuiet();
+    write("sn:yt","");
+    if (at) fetch(authOrigin+"/auth/v1/logout?scope=local",{method:"POST",
+      headers:{apikey:ANON,Authorization:"Bearer "+at}}).catch(function () {});
+    paintSignedOut();
     talk("Signed out.");
   }
   function mailFields() {
@@ -219,6 +237,8 @@
     if (!fields.email || fields.password.length<8) {authStatus("Enter your email and a password with at least 8 characters.");return;}
     loadCfg(async function () {
       authStatus("Creating your account…");
+      var revision=++authRevision;
+      if (spaceNet) write("sn:pending-email",JSON.stringify({email:fields.email.toLowerCase(),expires:Date.now()+3600000}));
       try {
         var redirect=encodeURIComponent("https://astranov.eu/?auth=email");
         var response=await fetch(authOrigin+"/auth/v1/signup?redirect_to="+redirect,{
@@ -227,8 +247,7 @@
         });
         var result=await response.json();
         if (response.ok && result.access_token) {
-          remember(result);
-          if (await takeUser(result.access_token)) {
+          if (await takeUser(result.access_token,false,{session:result,revision})) {
             document.getElementById("sn-me-sheet")?.classList.remove("on");return;
           }
         }
@@ -243,6 +262,7 @@
     email = String(email || "").trim();
     pass = String(pass || "");
     if (!email || !pass) return Promise.resolve({ ok: false, error: "Email and password." });
+    var revision=++authRevision;
     return new Promise(function (resolve) {
       loadCfg(function () {
         fetch(authOrigin + "/auth/v1/token?grant_type=password", {
@@ -251,8 +271,7 @@
           body: JSON.stringify({ email: email, password: pass })
         }).then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); }).then(function (x) {
           if (x.j && x.j.access_token) {
-            remember(x.j);
-            return takeUser(x.j.access_token).then(function (ok) {
+            return takeUser(x.j.access_token,false,{session:x.j,revision}).then(function (ok) {
               resolve(ok ? { ok: true, user: user() } : { ok: false, error: "Account has no email." });
             });
           }
@@ -309,60 +328,90 @@
     talk(tel ? "Phone stored. It does not verify this id." : "Phone cleared.");
     paintMe();
   }
-  function takeUser(at, quiet) {
-    write("sn:access", at);
-    setCook("sn_at", at, 2592000);
-    return fetch(authOrigin + "/auth/v1/user", { headers: { apikey: ANON, Authorization: "Bearer " + at } })
-      .then(function (r) { return r.json(); })
-      .then(function (u) {
-        if (u && u.email) { saveUser(u); if (!quiet) talk("Signed in as " + u.email + "."); return true; }
-        if (!quiet) talk("Google returned no email.");
-        return false;
-      });
+  async function takeUser(at,quiet,options={}) {
+    var before=token(), revision=options.revision ?? authRevision;
+    var response=await fetch(authOrigin+"/auth/v1/user",{
+      headers:{apikey:ANON,Authorization:"Bearer "+at},cache:"no-store"
+    });
+    if (response.status===401 || response.status===403) return false;
+    if (!response.ok) throw new Error("Account verification unavailable");
+    var current=await response.json();
+    if (revision!==authRevision || before!==token() || !current?.id || !current.email) return false;
+    if (options.account && current.id!==options.account ||
+        options.email && String(current.email).toLowerCase()!==options.email) return false;
+    if (options.session) {
+      saveCredentials(options.session,options.share);
+      write("sn:pending-email","");
+    } else write("sn:access",at);
+    saveUser(current);
+    if (!quiet) talk("Signed in as "+current.email+".");
+    return true;
   }
   function applyReturn() {
-    var search = new URLSearchParams(location.search);
-    var hash = location.hash || "";
-    if (hash.charAt(0) === "#") hash = hash.slice(1);
-    var hq = new URLSearchParams(hash);
-    var err = search.get("error_description") || search.get("error") || hq.get("error_description") || hq.get("error");
-    if (err) {
+    var query=new URLSearchParams(location.search), fragment=new URLSearchParams(location.hash.slice(1));
+    var err=query.get("error_description") || query.get("error") || fragment.get("error_description") || fragment.get("error");
+    function clean() {history.replaceState({},"",location.pathname);}
+    function failed() {
+      clean();
       openMe();
       authStatus("Sign-in could not finish. Please try again.");
-      history.replaceState({}, "", location.pathname);
-      return Promise.resolve(false);
+      return false;
     }
-    var at = hq.get("access_token");
-    var ytHash = hq.get("provider_token");
-    if (ytHash) write("sn:yt", ytHash);
-    var code = search.get("code");
-    function clean() {
-      history.replaceState({}, "", location.pathname);
-    }
+    if (err) return Promise.resolve(failed());
+    var at=fragment.get("access_token"), code=query.get("code");
     if (at) {
-      return takeUser(at).then(function (ok) { clean(); return ok; }).catch(function () { clean(); talk("Google sign-in did not finish."); return false; });
+      var expected, twitter=false;
+      if (spaceNet) {
+        try {
+          if (query.get("auth")==="email") {
+            var pending=JSON.parse(read("sn:pending-email","null"));
+            if (pending?.expires>Date.now()) expected=pending.email;
+          }
+          twitter=query.get("auth")==="x" && sessionStorage.getItem("sn:x-pending")==="yes";
+          if (twitter) sessionStorage.removeItem("sn:x-pending");
+        } catch {}
+        if (!expected && !twitter) {clean();return Promise.resolve(false);}
+      }
+      var revision=++authRevision;
+      return takeUser(at,false,{session:{access_token:at,refresh_token:fragment.get("refresh_token")},email:expected,revision})
+        .then(function (ok) {
+          if (!ok) return failed();
+          if (fragment.get("provider_token")) write("sn:yt",fragment.get("provider_token"));
+          clean();
+          return true;
+        }).catch(failed);
     }
     if (code) {
-      var ver = read("sn:pkce", "") || getCook("sn_pkce");
-      var body = ver
-        ? { grant_type: "pkce", auth_code: code, code_verifier: ver }
-        : { grant_type: "authorization_code", code: code, redirect_uri: location.origin + "/?auth=google" };
-      return fetch(authOrigin + "/auth/v1/token?grant_type=" + encodeURIComponent(body.grant_type), {
-        method: "POST",
-        headers: { apikey: ANON, "Content-Type": "application/json" },
-        body: JSON.stringify(body)
-      })
-        .then(function (r) { return r.json(); })
-        .then(function (j) {
-          write("sn:pkce", "");
-          setCook("sn_pkce", "", 0);
-          if (j && j.provider_token) write("sn:yt", j.provider_token);
-          if (j && j.access_token) { remember(j); return takeUser(j.access_token); }
-          talk((j && (j.error_description || j.msg || j.error)) || "Google code was not exchanged.");
-          return false;
-        })
-        .then(function (ok) { clean(); if (ok) bounce(); return ok; })
-        .catch(function () { clean(); talk("Google sign-in did not finish."); return false; });
+      if (spaceNet && location.hostname==="astranov.eu") {
+        var back;
+        try {back=new URL(getCook("sn_back"));} catch {}
+        if (back?.protocol==="https:" && ["www.astranov.eu","spacenet.astranov.eu"].includes(back.hostname) &&
+            getCook("sn_pkce")) {
+          // Let the origin with the PKCE verifier finish sign-in. Do not send a session across origins.
+          clean();
+          setCook("sn_back","",0);
+          location.replace(back.origin+"/?"+new URLSearchParams({auth:"google",code}));
+          return Promise.resolve(false);
+        }
+      }
+      var ver=read("sn:pkce","") || getCook("sn_pkce");
+      if (spaceNet && !ver) return Promise.resolve(failed());
+      var body=ver?{grant_type:"pkce",auth_code:code,code_verifier:ver}:
+        {grant_type:"authorization_code",code,redirect_uri:location.origin+"/?auth=google"};
+      var attempt=++authRevision;
+      return fetch(authOrigin+"/auth/v1/token?grant_type="+encodeURIComponent(body.grant_type),{
+        method:"POST",headers:{apikey:ANON,"Content-Type":"application/json"},body:JSON.stringify(body)
+      }).then(function (r) {return r.json();}).then(async function (session) {
+        if (attempt!==authRevision) return false;
+        write("sn:pkce","");
+        setCook("sn_pkce","",0);
+        if (!session?.access_token) return failed();
+        var ok=await takeUser(session.access_token,false,{session,revision:attempt,share:!!getCook("sn_back")});
+        if (!ok) return failed();
+        if (session.provider_token) write("sn:yt",session.provider_token);
+        clean();bounce();
+        return true;
+      }).catch(failed);
     }
     return Promise.resolve(!!user());
   }
@@ -382,26 +431,29 @@
     if (!pendingSession) pendingSession=readSession().finally(function(){pendingSession=null;});
     return pendingSession;
   }
-  function readSession() {
-    return new Promise(function (resolve) {
-      loadCfg(function () {
-        var at = token();
-        if (!at) { resolve(null); return; }
-        takeUser(at, true).then(function (ok) {
-          if (ok) { resolve(user()); return; }
-          var rt = getCook("sn_rt");
-          if (!rt) { dropQuiet(); resolve(null); return; }
-          fetch(authOrigin + "/auth/v1/token?grant_type=refresh_token", {
-            method: "POST",
-            headers: { apikey: ANON, "Content-Type": "application/json" },
-            body: JSON.stringify({ refresh_token: rt })
-          }).then(function (r) { return r.json(); }).then(function (j) {
-            if (j && j.access_token) { remember(j); return takeUser(j.access_token, true).then(function (ok2) { resolve(ok2 ? user() : null); }); }
-            dropQuiet(); resolve(null);
-          }).catch(function () { resolve(null); });
-        }).catch(function () { resolve(null); });
-      });
-    });
+  async function readSession() {
+    var revision=authRevision;
+    await new Promise(resolve=>loadCfg(resolve));
+    var at=token(), expected=user()?.id, rt=getCook(refreshCookie);
+    if (revision!==authRevision || !at || spaceNet && !expected) return null;
+    // Older sessions can refresh only when the shared access token matches this browser's saved session.
+    if (!rt && spaceNet && getCook("sn_at")===at) rt=getCook("sn_rt");
+    try {
+      if (await takeUser(at,true,{account:spaceNet?expected:null,revision})) return user();
+      if (revision!==authRevision || at!==token()) return null;
+      if (rt) {
+        var response=await fetch(authOrigin+"/auth/v1/token?grant_type=refresh_token",{
+          method:"POST",headers:{apikey:ANON,"Content-Type":"application/json"},body:JSON.stringify({refresh_token:rt})
+        });
+        if (response.status>=500 || response.status===429) return null;
+        var session=await response.json();
+        if (revision!==authRevision || at!==token()) return null;
+        if (session?.access_token && (!spaceNet || !session.user?.id || session.user.id===expected) &&
+            await takeUser(session.access_token,true,{session,account:spaceNet?expected:null,revision})) return user();
+      }
+      if (revision===authRevision && at===token()) {dropQuiet();paintSignedOut();}
+    } catch {}
+    return null;
   }
   function css() {
     if (document.getElementById("sn-me-css")) return;
@@ -456,7 +508,8 @@
       btn.setAttribute("aria-label", "Login");
     } else {
       btn.innerHTML = face(u);
-      btn.setAttribute("aria-label", u.name || u.email || "Signed in");
+      var role=u.creator || u.roles?.includes("owner")?"Owner":u.roles?.includes("admin")?"Administrator":"";
+      btn.setAttribute("aria-label",[u.name || u.email || "Signed in",role].filter(Boolean).join(" · "));
     }
     if (window.SN && SN.paintMoney) SN.paintMoney();
   }
@@ -550,15 +603,21 @@
     });
   }
   async function refreshRoleChanges() {
-    var at=token(), current=user();
-    if(!at || document.hidden || !SB || !ANON) return;
+    var at=token(), current=user(), revision=authRevision;
+    if (!at || document.hidden || !SB || !ANON) return;
     try {
       var response=await fetch(authOrigin+"/auth/v1/user",{headers:{apikey:ANON,Authorization:"Bearer "+at},cache:"no-store"});
-      if(!response.ok) return;
+      if (!response.ok) {
+        if (spaceNet && response.status===401 && token()===at && revision===authRevision) await session();
+        return;
+      }
       var latest=await response.json();
-      if(token()!==at || !latest.id) return;
-      if(current?.id!==latest.id || current.creator!==verifiedCreator(latest) || JSON.stringify(assignedRoles(latest))!==JSON.stringify(current.roles) ||
-         JSON.stringify(latest.app_metadata?.role_switches || {})!==JSON.stringify(current.roleSwitches || {})) saveUser(latest);
+      if (token()!==at || revision!==authRevision || !latest.id) return;
+      if (spaceNet && current?.id && current.id!==latest.id) {
+        authRevision++;dropQuiet();paintSignedOut();return;
+      }
+      if (current?.id!==latest.id || current.creator!==verifiedCreator(latest) || JSON.stringify(assignedRoles(latest))!==JSON.stringify(current.roles) ||
+          JSON.stringify(latest.app_metadata?.role_switches || {})!==JSON.stringify(current.roleSwitches || {})) saveUser(latest);
     } catch {}
   }
   setInterval(refreshRoleChanges,30000);
@@ -593,7 +652,7 @@
     var cents=Math.round(Number(rows[0]?.balance || 0)*100);
     return Number.isSafeInteger(cents) ? cents : null;
   }
-  window.SNAuth = {walletBalance:walletBalance, checkoutRpc:checkoutRpc, verifyPhone: verifyPhone, activeRoles: activeRoles, toggleRole: toggleRole, google: google, mailIn: mailIn, mailUp: mailUp, password: password, setPassword: setPassword, remember: remember, session: session, youtube: youtube, yt: yt, x: x, out: out, savePhone: savePhone, user: user, token: token, boot: boot, paint: paintMe, open: openMe };
+  window.SNAuth = {walletBalance:walletBalance, checkoutRpc:checkoutRpc, verifyPhone: verifyPhone, activeRoles: activeRoles, toggleRole: toggleRole, google: google, mailIn: mailIn, mailUp: mailUp, password: password, setPassword: setPassword, session: session, youtube: youtube, yt: yt, x: x, out: out, savePhone: savePhone, user: user, token: token, boot: boot, paint: paintMe, open: openMe };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
   else boot();
 })();
