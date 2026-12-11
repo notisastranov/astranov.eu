@@ -4,13 +4,13 @@
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no"/>
 <title>Astranov SpaceNet</title>
-<meta name="astranov-build" content="4505"/>
+<meta name="astranov-build" content="4506"/>
 <meta name="theme-color" content="#02040a"/>
 <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate"/>
 <link rel="manifest" href="/manifest.webmanifest"/>
 <link rel="apple-touch-icon" href="/apple-touch-icon.png"/>
 <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png"/>
-<link rel="stylesheet" href="/js/vendor/leaflet.css?v=4505"/>
+<link rel="stylesheet" href="/js/vendor/leaflet.css?v=4506"/>
 <style>
 :root{
   --bg:#02040a; --fg:#e8fbff; --muted:#8ec8d8; --accent:#4df0ff;
@@ -62,7 +62,7 @@ button{cursor:pointer}
   font:800 12px/1 system-ui;letter-spacing:.12em;padding:0 6px;white-space:nowrap;
   text-shadow:none;
 }
-#logo span:last-child{font-size:11px;letter-spacing:.04em}
+#logo span:last-child{width:100%;font-size:clamp(12px,4.4vw,16px);letter-spacing:.03em;text-align:center}
 #sn-money{
   min-width:var(--ctrl);height:var(--ctrl);border-radius:10px;border:1px solid rgba(77,240,255,.7);
   background:rgba(4,16,28,.94);color:#4df0ff;display:inline-flex;flex-direction:row;
@@ -139,7 +139,7 @@ body.delivery-flash::after{content:"";position:fixed;inset:0;z-index:85;pointer-
 }
 #sn-location-pick:not([hidden]){display:flex}
 #sn-location-pick button{margin:0}
-#drawer:has(#sn-location-pick:not([hidden])) :is(#search,#sn-delivery-attention),#drawer:not(.open):has(#sn-delivery-attention:not([hidden])) #search{display:none}
+#drawer:has(#sn-location-pick:not([hidden])) #sn-delivery-attention{display:none}
 #city.picking-destination,#city.picking-destination .leaflet-interactive{cursor:crosshair}
 #sn-support{
   position:fixed;z-index:51;right:var(--safe-r);top:calc(var(--safe-t) + var(--top-row) + var(--gap));
@@ -173,10 +173,10 @@ body.delivery-flash::after{content:"";position:fixed;inset:0;z-index:85;pointer-
 .hop .pair button.on{background:#1a3cff;border-color:#4df0ff;color:#fff}
 .hop.done{border-color:rgba(126,255,154,.45)}
 
-/* Search + mic live in the drawer header — not top chrome */
+/* Search stays at the bottom of the drawer. */
 #search{
   position:relative;z-index:1;flex:none;display:flex;gap:6px;min-width:0;
-  margin:0;padding:0 10px 8px;box-sizing:border-box;width:100%;
+  margin:auto 0 0;padding:2px 10px 6px;box-sizing:border-box;width:100%;background:#081525;
   pointer-events:auto;touch-action:manipulation;
 }
 #q{
@@ -217,6 +217,12 @@ body.delivery-flash::after{content:"";position:fixed;inset:0;z-index:85;pointer-
 #radar-task-rows button,.radar-pin-results button{display:block;width:100%;text-align:left}
 #radar-task-rows small{display:block;color:#a5cadd}
 #radar-results{border-top:1px solid #315467;padding-top:6px}
+#radar-section[data-route] :is(#radar-scopes,#radar-geography,#radar-groups,#radar-task-counts,#radar-task-filters,#radar-task-status,#radar-task-rows,#radar-task-more){display:none}
+#city.radar-route-focus .leaflet-marker-pane > :not(.radar-route-stop),#city.radar-route-focus .sn-route-line{visibility:hidden}
+.radar-route-stop{
+  display:grid!important;place-items:center;box-sizing:border-box;border:2px solid #9edbff;border-radius:50%;
+  background:#08233c;color:#fff;font:800 13px/1 system-ui;box-shadow:0 0 8px #3a97ee;
+}
 #radar-task-more,#radar-return{align-self:flex-start;margin:5px 10px}
 #radar-record{padding:7px 0}
 #radar-record p{margin:4px 0}
@@ -232,7 +238,7 @@ body.delivery-flash::after{content:"";position:fixed;inset:0;z-index:85;pointer-
 .pos-lines{display:grid;gap:8px}.pos-lines fieldset{display:flex;flex-wrap:wrap;gap:8px}.pos-lines label{flex:1;min-width:100px}
 #sn-pos-form label[hidden]{display:none}
 .vendor-storefront{border-inline-start:3px solid var(--storefront-accent,#4df0ff);padding-inline-start:10px}
-#active-offer-section{overflow:auto;max-height:65%;flex-shrink:0}#active-offer-section>.sheet-x{float:right}#drawer:not(.open) #active-offer-section{display:none}
+#active-offer-section{overflow:auto;max-height:65%;min-height:0;flex:0 1 auto}#active-offer-section>.sheet-x{float:right}#drawer:not(.open) #active-offer-section{display:none}
 #drawer-tools{overflow:auto;flex:0 1 auto;max-height:60%;min-height:0}
 #drawer-tools:has(>section[hidden]+section[hidden]),#drawer:not(.open) #drawer-tools{display:none}
 #drawer-tools header{display:flex;justify-content:space-between}
@@ -318,7 +324,6 @@ body.drawer-covers-map-controls :is(#gps,#sn-me){visibility:hidden}
 .globe-result [aria-pressed="true"]{color:#ffe8a2;border-color:#ffc768}
 .globe-saved{margin-top:12px}
 .globe-saved summary{cursor:pointer;color:#bce8f7;font-weight:700}
-#drawer.open:has(#sn-globe-search) #search{display:none}
 
 /* Drawer: drag pill + search/mic header + scrollable sheet */
 #drawer{
@@ -482,13 +487,13 @@ textarea.field,#sn-support-matter{min-height:88px}
 .map-chat-controls button,.map-order-peers button{margin:3px 5px 3px 0}
 .sn-map-order-pin{box-sizing:border-box;display:grid!important;place-items:center;border-radius:50%;border:1px solid #ffe8a1;background:#3d2608;color:#fff1ba;font:16px/1 system-ui;box-shadow:0 0 8px #ffb94e}
 .map-chat-history audio{max-width:100%}
-#sn-map-call{flex:none;max-height:46%;overflow:auto;margin:0 10px;padding:8px;border:1px solid #52dff2;border-radius:8px;background:#061725;color:#e7fbff}
+#sn-map-call{flex:0 1 auto;min-height:0;max-height:46%;overflow:auto;margin:0 10px;padding:8px;border:1px solid #52dff2;border-radius:8px;background:#061725;color:#e7fbff}
 #drawer:not(.open) #sn-map-call{display:none}
 #sn-map-call video{width:100%;max-height:42vh;background:#02070d}
 #sn-map-call p{margin:4px 0}
 #sn-map-call button{margin:4px}
 #sheet:empty{display:none}
-#sn-drawer-context{flex:none;max-height:42%;overflow:auto;border-top:1px solid #263b52;padding:0 10px;background:#06111e}
+#sn-drawer-context{flex:0 1 auto;min-height:0;max-height:42%;overflow:auto;border-top:1px solid #263b52;padding:0 10px;background:#06111e}
 #sn-drawer-context:empty,#drawer:not(.open) #sn-drawer-context,#sn-sheet.on~#sn-drawer-context{display:none}
 #sn-drawer-context h3{margin:6px 0;font-size:14px}
 #sn-drawer-context p{margin:3px 0}
@@ -610,7 +615,7 @@ textarea.field,#sn-support-matter{min-height:88px}
 .drawer-placement h2{margin:4px 0;font:750 16px system-ui}
 #sn-drawer-cart{flex:none;border-top:1px solid rgba(126,233,255,.3);background:#04101c;padding:3px max(10px,var(--safe-r)) calc(3px + var(--safe-b)) max(10px,var(--safe-l))}
 #sn-drawer-cart[hidden],#drawer:not(.open) #sn-drawer-cart{display:none}
-#drawer:not(.open) #sheet{visibility:hidden;padding:0}
+#drawer:not(.open) #sheet{display:none}
 .vendor-menu-controls{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:5px}
 .vendor-menu-controls .sheet-go{margin:0}
 .drawer-cart-line,.drawer-cart-links{display:flex;align-items:center;justify-content:space-between;gap:8px;width:min(100%,640px);margin:auto}
@@ -726,11 +731,6 @@ textarea.field,#sn-support-matter{min-height:88px}
   <button type="button" id="handle" aria-label="Expand sheet" aria-controls="sheet" aria-expanded="false"></button>
   <button type="button" id="sn-delivery-attention" data-act="track-order" aria-controls="sheet" hidden><span></span></button>
   <div id="sn-location-pick" hidden><span>Tap the delivery spot</span><button type="button" class="sheet-go" data-act="checkout-cancel-client">Cancel</button></div>
-  <form id="search" action="/" method="get">
-    <button type="button" id="mic" aria-label="AI Talk" aria-pressed="false">AI Talk</button>
-    <input id="q" name="q" autocomplete="off" enterkeyhint="search" aria-label="Search crawlers and commands" placeholder="Search crawlers and commands"/>
-    <button type="button" id="dictate" aria-label="Talk to SpaceNet">🎤</button>
-  </form>
   <aside id="sn-order-guidance" hidden><span role="status" id="sn-order-status"></span></aside>
   <button type="button" id="sn-system-notice" data-act="system-status" aria-controls="sheet" hidden></button>
   <aside id="sn-map-call" hidden aria-label="SpaceNet call"><p role="status"></p><video hidden autoplay playsinline></video><audio autoplay></audio><div class="map-call-actions"></div></aside>
@@ -809,6 +809,11 @@ textarea.field,#sn-support-matter{min-height:88px}
 </section></div>
   <div id="sn-drawer-cart" hidden></div>
   <div id="sn-drawer-context"></div>
+  <form id="search" action="/" method="get">
+    <button type="button" id="mic" aria-label="AI Talk" aria-pressed="false">AI Talk</button>
+    <input id="q" name="q" autocomplete="off" enterkeyhint="search" aria-label="Search crawlers and commands" placeholder="Search crawlers and commands"/>
+    <button type="button" id="dictate" aria-label="Talk to SpaceNet">🎤</button>
+  </form>
 </div>
 
 
@@ -816,12 +821,12 @@ textarea.field,#sn-support-matter{min-height:88px}
 <div id="toast" role="status"></div>
 <div id="line" role="status"></div>
 
-<script src="/js/vendor/leaflet.js?v=4505"></script>
-<script src="/js/spacenet/partners/types.js?v=4505"></script>
-<script src="/js/spacenet/partners/client.js?v=4505"></script>
-<script src="/js/runtime/assistant.js?v=4505"></script>
-<script src="/js/runtime/map-spaces.js?v=4505"></script>
-<script src="/js/spacenet/app.js?v=4505"></script>
-<script src="/js/spacenet/auth.js?v=4505"></script>
+<script src="/js/vendor/leaflet.js?v=4506"></script>
+<script src="/js/spacenet/partners/types.js?v=4506"></script>
+<script src="/js/spacenet/partners/client.js?v=4506"></script>
+<script src="/js/runtime/assistant.js?v=4506"></script>
+<script src="/js/runtime/map-spaces.js?v=4506"></script>
+<script src="/js/spacenet/app.js?v=4506"></script>
+<script src="/js/spacenet/auth.js?v=4506"></script>
 </body>
 </html>
