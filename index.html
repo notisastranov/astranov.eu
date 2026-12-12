@@ -4,13 +4,13 @@
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no"/>
 <title>Astranov SpaceNet</title>
-<meta name="astranov-build" content="4509"/>
+<meta name="astranov-build" content="4510"/>
 <meta name="theme-color" content="#02040a"/>
 <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate"/>
 <link rel="manifest" href="/manifest.webmanifest"/>
 <link rel="apple-touch-icon" href="/apple-touch-icon.png"/>
 <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png"/>
-<link rel="stylesheet" href="/js/vendor/leaflet.css?v=4509"/>
+<link rel="stylesheet" href="/js/vendor/leaflet.css?v=4510"/>
 <style>
 :root{
   --bg:#02040a; --fg:#e8fbff; --muted:#8ec8d8; --accent:#4df0ff;
@@ -342,7 +342,7 @@ body.drawer-covers-map-controls :is(#gps,#sn-me){visibility:hidden}
 .sn-exch-row{display:flex;gap:8px;margin:0 0 6px;align-items:flex-start}
 .sn-exch-row b{flex:none;width:36px;font:800 10px/1.4 system-ui;letter-spacing:.08em;color:#4df0ff}
 .sn-exch-row.a b{color:#9ad7e8}
-.sn-exch-row span{flex:1;font:500 13px/1.35 system-ui;color:#d7f6ff}
+.sn-exch-row span{white-space:pre-wrap;overflow-wrap:anywhere;flex:1;font:500 13px/1.35 system-ui;color:#d7f6ff}
 .sn-txn{display:flex;flex-direction:column;gap:2px;padding:8px 0;border-bottom:1px solid rgba(77,240,255,.12)}
 .sn-txn .sheet-go{align-self:flex-start}
 #sn-history-scope[hidden],#sn-history-more[hidden]{display:none}
@@ -443,7 +443,7 @@ body.drawer-covers-map-controls :is(#gps,#sn-me){visibility:hidden}
 .break{margin:6px 0 0;color:#9ad7e8;font:600 13px/1.45 ui-monospace,monospace;white-space:pre-line}
 .note{margin:8px 0;color:var(--muted);font:500 13px/1.4 system-ui}
 h3{margin:4px 0 8px;font:800 13px system-ui;letter-spacing:.12em}
-input.field,textarea.field,#sn-support-matter,#sn-add-eur{
+input.field,textarea.field,#sn-developers select,#sn-support-matter,#sn-add-eur{
   display:block;width:100%;box-sizing:border-box;margin:8px 0;padding:10px;border-radius:10px;
   border:1px solid rgba(126,233,255,.35);background:#041018;color:#e8fbff;font:500 16px system-ui;
 }
@@ -836,12 +836,12 @@ textarea.field,#sn-support-matter{min-height:88px}
 <div id="toast" role="status"></div>
 <div id="line" role="status"></div>
 
-<script src="/js/vendor/leaflet.js?v=4509"></script>
-<script src="/js/spacenet/partners/types.js?v=4509"></script>
-<script src="/js/spacenet/partners/client.js?v=4509"></script>
-<script src="/js/runtime/assistant.js?v=4509"></script>
-<script src="/js/runtime/map-spaces.js?v=4509"></script>
-<script src="/js/spacenet/app.js?v=4509"></script>
-<script src="/js/spacenet/auth.js?v=4509"></script>
+<script src="/js/vendor/leaflet.js?v=4510"></script>
+<script src="/js/spacenet/partners/types.js?v=4510"></script>
+<script src="/js/spacenet/partners/client.js?v=4510"></script>
+<script src="/js/runtime/assistant.js?v=4510"></script>
+<script src="/js/runtime/map-spaces.js?v=4510"></script>
+<script src="/js/spacenet/app.js?v=4510"></script>
+<script src="/js/spacenet/auth.js?v=4510"></script>
 </body>
 </html>
