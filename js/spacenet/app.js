@@ -1,5 +1,5 @@
 /*
- * SpaceNet 4509
+ * SpaceNet 4510
  *
  * Astranov Script is the project's name for this stack:
  * - JavaScript for the SpaceNet browser app and Node.js API handlers.
@@ -11,7 +11,7 @@
  */
 (function () {
   "use strict";
-  var VER = "4509";
+  var VER = "4510";
   var INTRO_MS = 13000;
   var LAND = [], BORDERS = [];
   function unpackLines(pack) {
@@ -2675,6 +2675,81 @@
       (data && data.count > state.offset + 30 ? '<button type="button" class="sheet-go" data-act="profile-page" data-i="' + (state.offset + 30) + '">Next</button>' : '') +
       '</section></article>';
   }
+  function developerMarkup(data) {
+    const repo="https://github.com/notisastranov/astranov.eu";
+    const link=(path,label)=>'<a class="sheet-go" target="_blank" rel="noopener noreferrer" href="'+repo+path+'">'+label+'</a>';
+    const control=(op,label,id="")=>'<button type="button" class="sheet-go" data-act="dev-'+op+'" data-id="'+escHtml(id)+'">'+label+'</button>';
+    const value=n=>Number(n).toLocaleString("en-GB",{minimumFractionDigits:2,maximumFractionDigits:8})+" AV€";
+    const submissions=data.work.map(w=>{
+      let review="";
+      if (data.owner && !w.mine && w.state==="submitted") {
+        review='<p>Only approve work used for every order in the chosen payment flow. Rewards start on future sales.</p>'+
+          '<label>Attribution <select class="field" required><option value="">Choose flow</option><option value="prepaid">Prepaid</option>'+
+          '<option value="collection">Pay on delivery</option></select></label><div>'+
+          control("approve","Verify PR and approve",w.id)+control("decline","Decline",w.id)+'</div>';
+      }
+      if (data.owner && w.state==="approved") review=control("retire","End future rewards",w.id);
+      return '<article class="profile-entry">'+link("/pull/"+Number(w.pr),"PR #"+Number(w.pr))+" @"+escHtml(w.login)+
+        ' · '+escHtml(w.state)+(w.stream?" · "+(w.stream==="collection"?"Pay on delivery":"Prepaid"):"")+
+        '<p>'+escHtml(w.summary)+'</p><time>'+spaceNetDateTime(w.submitted)+'</time>'+review+'</article>';
+    }).join("");
+    return '<div id="sn-developers"><section class="profile-section">'+control("back","Back to account")+control("home","Refresh")+
+      '<p class="note" role="status" id="sn-dev-status"></p><h3>Build SpaceNet</h3>'+
+      '<p>Choose an issue, fork the code and open a pull request against main. Use your own editor and AI accounts. You pay your providers directly.</p>'+
+      link("/issues","Find work")+link("/fork","Fork project")+link("/compare","Open a PR")+
+      '<p class="note">From every 100 AV€ of eligible sales, SpaceNet collects 3 AV€. Approved developers share 1 AV€ and SpaceNet keeps 2 AV€. Wallets are credited daily at 00:00 Greece time. Test orders and refunds earn nothing.</p></section>'+
+      (data.owner ? "" : !data.login ?
+      '<form class="profile-section" data-dev="join"><label>Your GitHub username<input class="field" name="login" required maxlength="39" autocomplete="off" pattern="[A-Za-z0-9][A-Za-z0-9\\-]{0,38}"></label>'+
+      '<button class="sheet-go" type="submit">Join as a developer</button></form>' :
+      '<section class="profile-section"><h3>Rewards · @'+escHtml(data.login)+'</h3><p>'+value(data.earned)+' earned · '+Number(data.orders)+' sales · '+value(data.credited)+' credited</p>'+
+      (!data.work.some(w=>w.state==="submitted" || w.state==="approved")?
+        '<details><summary>Correct GitHub username</summary><form data-dev="join"><input class="field" name="login" aria-label="Correct GitHub username" maxlength="39" required><button class="sheet-go">Save username</button></form></details>':'')+
+      '<p>'+value(data.pending)+' pending · Automatic payout at 00:00 Europe/Athens</p><p class="note">Fractions of a cent carry forward.</p>'+
+      (data.credits.length?'<details><summary>Recent wallet credits</summary>'+data.credits.map(c=>'<p>'+spaceNetDateTime(c.paid)+' · '+value(c.amount)+'</p>').join("")+'</details>':'')+
+      '</section><form class="profile-section" data-dev="submit"><h3>Submit a contribution</h3>'+
+      '<label>Include this public code in your PR description<input class="field" readonly value="SpaceNet-'+escHtml(data.proof)+'"></label>'+
+      control("copy","Copy code")+'<p class="note">Submit after merge. The owner checks authorship and selects qualifying transactions.</p>'+
+      '<label>PR number<input class="field" name="pr" inputmode="numeric" pattern="[1-9][0-9]{0,8}" required></label>'+
+      '<label>What changed and which sales does it support?<textarea class="field" name="summary" minlength="5" maxlength="240" required></textarea></label>'+
+      '<button class="sheet-go" type="submit">Send for review</button></form>')+
+      '<section class="profile-section"><h3>'+(data.owner?"Contribution review":"My contributions")+'</h3>'+
+      (submissions || '<p class="note">No contributions yet.</p>')+'</section></div>';
+  }
+  async function developerAction(op,element) {
+    const account=checkoutAccount();
+    if (!account || op==="back") return openOwnProfile();
+    if (op==="home") showDrawerPlacement("Developer workspace",'<div id="sn-developers"><p id="sn-dev-status" role="status">Loading…</p></div>');
+    const panel=$("sn-developers"), status=$("sn-dev-status");
+    if (!panel || panel.getAttribute("aria-busy")==="true") return;
+    if (op==="copy") {
+      const field=panel.querySelector("input[readonly]");
+      field.select();
+      try { await navigator.clipboard.writeText(field.value);element.textContent="Copied"; }
+      catch {element.textContent="Select and copy the code";}return;
+    }
+    const form=element.tagName==="FORM";
+    const details=form?Object.fromEntries(new FormData(element)):{id:element.dataset.id};
+    if (op==="approve") {
+      const select=element.closest("article").querySelector("select");
+      if (!select.reportValidity()) return;
+      details.stream=select.value;
+    }
+    panel.setAttribute("aria-busy","true");
+    status.textContent=op==="approve"?"Checking GitHub…":"Loading…";
+    const result=await commerceRequest("dev_"+op,details);
+    if (account!==checkoutAccount() || panel!==$("sn-developers")) return;
+    panel.removeAttribute("aria-busy");
+    if (!result?.ok) {
+      status.textContent=({unverified_pr:"Check the PR author, public code and merge into main.",reference_in_use:"This PR has already been submitted or approved.",
+        limit:"Five submissions are awaiting review.",invalid_request:"Check your username, PR number and description.",access_denied:"Sign in again to continue.",
+        unavailable:"This contribution is no longer available. Refresh to see its status."})[result?.error] || "Workspace unavailable. Try again.";
+      if (op==="home") status.insertAdjacentHTML("afterend",'<button class="sheet-go" data-act="dev-home">Retry</button>');
+      status.scrollIntoView({block:"nearest"});return;
+    }
+    showDrawerPlacement("Developer workspace",developerMarkup(result));
+    $("sn-dev-status").textContent=({join:"Joined. Add your public code to your pull request.",submit:"Sent to the owner for review.",
+      approve:"Approved for future orders.",decline:"Submission declined.",retire:"Future rewards ended."})[op] || "";
+  }
   function openOwnProfile() {
     var person = checkoutAccount() && SNAuth.user();
     if (!person) {
@@ -2692,7 +2767,7 @@
       (person.phoneConfirmed ? 'Verified' : 'Unconfirmed') + '</p>' +
       '<label>Phone with country code<input id="sn-phone-number" type="tel" class="field" value="' + escHtml(person.phone || "") + '"></label>' +
       '<label>WhatsApp verification code<input id="sn-phone-code" inputmode="numeric" class="field"></label>' +
-      '<button class="sheet-go" data-act="verify-phone">Send or confirm WhatsApp code</button><p id="sn-phone-result" role="status"></p>' + '<button class="sheet-go" data-act="profile-transactions">Transactions</button><h3>Delivery addresses</h3><p class="note">' + escHtml(person.address || "") + '</p>' +
+      '<button class="sheet-go" data-act="verify-phone">Send or confirm WhatsApp code</button><p id="sn-phone-result" role="status"></p>' + '<button class="sheet-go" data-act="profile-transactions">Transactions</button><button type="button" class="sheet-go" data-act="dev-home">Developer workspace</button><h3>Delivery addresses</h3><p class="note">' + escHtml(person.address || "") + '</p>' +
       addresses.map(function (pin) {
         return '<p><button type="button" class="sheet-go" data-act="profile-address" data-id="' +
           escHtml(pin.id) + '">' + escHtml(pin.name) + ' · Show on map</button></p>';
@@ -3973,7 +4048,7 @@
   function paintSearchSuggest(q) {
     var box = $("sn-suggest");
     if (!box) return;
-    if (globalViewActive()) { box.hidden=true;return; }
+    if (globalViewActive() || SpaceNetAssistant.command(q)) { box.hidden=true;return; }
     var rows = suggestLocal(q);
     if (!rows.length) { box.innerHTML = ""; box.hidden = true; return; }
     box.hidden = false;
@@ -6660,6 +6735,7 @@
   function resetAssistantAccount() {
     var account=checkoutAccount() || "guest";
     if (assistantAccount===account) return;
+    if ($("sn-developers")) resetMapDrawer();
     assistantAccount=account;hist=[];assistantActions=[];
   }
   function speakIfVoice(text, fromVoice) {
@@ -6743,10 +6819,42 @@
       (counts.completed || 0)+" completed, "+(counts.delayed || 0)+" delayed, and "+(drivers.online || 0)+" drivers online in this view."+
       (intent==="next" && attention?" The first task to review is "+attention.name+".":""), [["assistant-radar","Open Radar tasks"]]];
   }
+  async function csiAnswer(command,shop,account) {
+    const {kind,phrase,intent,question,ref,message}=command;
+    if (kind==="help") {
+      const staff=window.SNAuth?.user()?.creator || window.SNAuth?.user()?.roles?.some(r=>["owner","admin","super_admin"].includes(r));
+      return ["Astranov CSI · Ask “CSI what needs attention?” or “CSI wallet”."+
+        (staff?" Use “CSI fix …” or “CSI change …” for a private coding request, “CSI status” for replies and “CSI cancel 1234abcd” to withdraw a queued request. Leave out passwords, keys and personal information.":"")+
+        (isRoleOwner()?" Teach a public phrase with “CSI teach tasks | show my stops”. Remove it with “CSI forget show my stops”.":""),[]];
+    }
+    if (kind==="ask") {
+      const learned=account?await commerceRequest("csi_examples"):null;
+      if (account!==checkoutAccount()) return ["Account changed.",[]];
+      const skill=SpaceNetAssistant.classify(question,learned?.examples);
+      if (!skill) return ["I couldn’t match that to a SpaceNet tool. Try “CSI help”.",[]];
+      learnAssistantUse(skill);
+      return assistantAnswer(skill,shop,account);
+    }
+    if (!account) return ["Sign in to use private CSI commands.",[["home-account","Sign in"]]];
+    if (kind==="cancel" && !ref) return ["Enter CSI cancel followed by the request number.",[]];
+    if (message && (message.length>1800 || message.length<5)) return ["Use 5 to 1,800 characters for a change request.",[]];
+    if (phrase && (phrase.length<4 || phrase.length>100)) return ["Use 4 to 100 characters for a shared example.",[]];
+    const payload=kind==="send"?{id:crypto.randomUUID(),message}:phrase?{phrase,intent}:{ref};
+    const result=await commerceRequest("csi_"+kind,payload);
+    if (!result?.ok) return [({access_denied:"Only authorized SpaceNet staff can use this command. Teaching is owner-only.",
+      sensitive:"Leave out personal details, keys and credentials.",not_queued:"That request is no longer queued. Check CSI status.",rate_limit:"Request limit reached. Try again in an hour."})[result?.error] ||
+      "I couldn’t confirm the request. Check CSI status before retrying.",[]];
+    if (kind==="learn") return ["Shared phrase saved for "+intent+".",[]];
+    if (kind==="forget") return ["Removed that shared phrase.",[]];
+    if (kind==="send") return ["Private coding request #"+result.ticket.slice(0,8)+" saved. Use CSI status to check progress.",[]];
+    if (kind==="cancel") return ["Queued request #"+ref+" cancelled.",[]];
+    return [result.items.map(x=>"#"+x.ref+" · "+x.state+" · "+spaceNetDateTime(x.changed)+"\n"+x.instruction+
+      (x.result?"\n"+x.result:"")).join("\n\n") || "No matching coding requests.",[]];
+  }
   async function talk(raw,fromVoice) {
     var question=String(raw || "").trim();
     if (!question || supportCommand(question,fromVoice)) return;
-    var shop=vendor, account=checkoutAccount(), layout=SpaceNetMapSpaces.command(question);
+    var shop=vendor, account=checkoutAccount(), csi=SpaceNetAssistant.command(question), layout=!csi && SpaceNetMapSpaces.command(question);
     if (layout && mapSpaceView?.root.id==="sn-map-space-editor") {
       speakIfVoice(mapLayoutCommand(mapSpaceView,question),fromVoice);
       return;
@@ -6764,9 +6872,10 @@
     showAI("Checking SpaceNet…");
     aiPending=true;
     var intent=layout? "bookings":SpaceNetAssistant.intent(question);
-    var [answer,actions]=["I can answer questions about SpaceNet tasks, the map, your wallet, swarm rewards, and booking spaces. Try “what needs attention?”",[]];
+    var [answer,actions]=["I can answer questions about SpaceNet tasks, the map, your wallet, swarm rewards, and booking spaces. Try “what needs attention?” or “CSI help”.",[]];
     try {
-      if (intent) {
+      if (csi) [answer,actions]=await csiAnswer(csi,shop,account);
+      else if (intent) {
         learnAssistantUse(intent);
         [answer,actions]=await assistantAnswer(intent,shop,account);
       }
@@ -7906,6 +8015,7 @@
     bindNewsFeedback(sheet);
     $("sn-drawer-context").addEventListener("submit",workspace.submit);
     sheet.addEventListener("submit",function(event){
+      if (event.target.dataset.dev) {event.preventDefault();developerAction(event.target.dataset.dev,event.target);return;}
       if (event.target.dataset.workspaceForm) { workspace.submit(event); return; }
       if(event.target.id==="sn-news-search"){
         event.preventDefault();
@@ -8484,7 +8594,7 @@
         inp.value="";
         if (supportCommand(command,false)) return;
         var ask=command.match(/^\/?ask(?:\s+|:\s*)(.+)$/i);
-        if (ask || drawerAI && command || SpaceNetMapSpaces.command(command) && mapSpaceView?.root.id==="sn-map-space-editor") {
+        if (ask || SpaceNetAssistant.command(command) || drawerAI && command || SpaceNetMapSpaces.command(command) && mapSpaceView?.root.id==="sn-map-space-editor") {
           talk(ask ? ask[1] : command,false);
           return;
         }
@@ -9444,6 +9554,7 @@
       if (act === "order-client-ok") { clientReceived(id); }
       if (act === "order-cancel") { orderCancelKeepPay(id, "Client/peer cancel"); }
       if (act === "order-send") { sendOrderMsg(id); }
+      if (act.startsWith("dev-")) {developerAction(act.slice(4),t);return;}
       if (act === "assistant-prompt") talk(t.dataset.prompt,false);
       if (act === "assistant-home") openHomeDrawer();
       if (act === "assistant-gps") openGpsDrawer();
@@ -10995,7 +11106,7 @@
     finishPayPalReturn();
     refreshStartupShell();
     findClaimMatches(false);
-    window.__SN_4509 = true;
+    window.__SN_4510 = true;
     window.SN = {
       talk: talk, say: say, cam: cam,
       getMap: function () { return map; },
